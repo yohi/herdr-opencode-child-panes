@@ -65,6 +65,19 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     guard.finishUnknown();
     expect(await guard.release()).toBe(true);
   });
+  it("keeps the marker across known operations and quarantines unknown operations", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    if (!guard) throw new Error("missing owner");
+    expect(await guard.begin()).toBe(true);
+    guard.finishKnown();
+    expect(await guard.begin()).toBe(true);
+    guard.finishUnknown();
+    expect(await guard.begin()).toBe(false);
+    await guard.release();
+    expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+  });
 
   it("rejects corrupt markers, non-root and passive clients", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));

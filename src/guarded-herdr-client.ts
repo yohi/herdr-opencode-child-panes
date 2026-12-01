@@ -1,5 +1,7 @@
 import { createAsyncQueue } from "./async-queue.js";
+import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import { type MutationResult, classifyMutation } from "./mutation-result.js";
+import type { acquireGuard } from "./ownership-guard.js";
 
 type Operation = "split" | "run" | "resize" | "close";
 
@@ -48,6 +50,193 @@ export function createGuardedHerdrClient(deps: {
           return { status: "unknown", reason: "guard-failed" };
         }
       });
+    },
+  };
+}
+
+type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
+type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+
+export interface ChildEvidence {
+  readonly rootSessionId: string;
+  readonly rootIncarnation: number;
+  readonly serverPid: number;
+  readonly serverVersion: string;
+  readonly serverUrl: string;
+  readonly herdrSession: string;
+  readonly socketPath: string;
+  readonly ownerGeneration: string;
+  readonly paneId: string;
+  readonly terminalId: string;
+  readonly workspaceId: string;
+  readonly tabId: string;
+  readonly launchId: string;
+  readonly launchGeneration: string;
+  readonly sessionId: string;
+  readonly sessionIncarnation: number;
+  readonly expiresAt: number;
+  readonly dedicated: boolean;
+  readonly valid: boolean;
+}
+
+export function createTargetGuardedHerdrClient(deps: {
+  readonly owner: Owner;
+  readonly client: TypedClient;
+  readonly childEvidence: (paneId: string) => Promise<ChildEvidence | undefined>;
+  readonly resizeBoundary: (
+    paneId: string,
+  ) => Promise<{ readonly complete: boolean; readonly affected: readonly string[] } | undefined>;
+}) {
+  const queue = createAsyncQueue();
+  let blocked = false;
+  const root = deps.owner.binding.pane;
+  async function child(paneId: string): Promise<ChildEvidence | undefined> {
+    const proof = await deps.childEvidence(paneId);
+    if (
+      !proof ||
+      proof.valid !== true ||
+      proof.dedicated !== true ||
+      proof.paneId !== paneId ||
+      proof.ownerGeneration !== deps.owner.generation ||
+      proof.rootSessionId !== deps.owner.binding.session.id ||
+      proof.serverPid !== deps.owner.binding.server.pid ||
+      proof.rootIncarnation !== deps.owner.binding.session.created ||
+      proof.rootIncarnation !== deps.owner.binding.session.created ||
+      proof.serverVersion !== deps.owner.binding.server.version ||
+      proof.serverUrl !== deps.owner.binding.server.urls[0] ||
+      proof.herdrSession !== root.herdrSession ||
+      proof.socketPath !== root.socketPath ||
+      !Number.isFinite(proof.expiresAt) ||
+      proof.expiresAt <= Date.now() ||
+      !proof.terminalId ||
+      !proof.workspaceId ||
+      !proof.tabId ||
+      !proof.launchId ||
+      !proof.launchGeneration ||
+      !proof.sessionId ||
+      !Number.isFinite(proof.sessionIncarnation)
+    )
+      return;
+    return structuredClone(proof);
+  }
+  async function targetMatches(paneId: string, proof?: ChildEvidence): Promise<boolean> {
+    const target = await deps.client.getPane(paneId);
+    const expected = proof ?? (paneId === root.paneId ? root : undefined);
+    return (
+      target.status === "found" &&
+      expected !== undefined &&
+      target.pane.pane_id === paneId &&
+      target.pane.terminal_id === expected.terminalId &&
+      target.pane.workspace_id === expected.workspaceId &&
+      target.pane.tab_id === expected.tabId
+    );
+  }
+  async function boundaryValid(paneId: string): Promise<boolean> {
+    const boundary = await deps.resizeBoundary(paneId);
+    if (
+      !boundary ||
+      boundary.complete !== true ||
+      !boundary.affected.includes(paneId) ||
+      boundary.affected.length === 0
+    )
+      return false;
+    const layout = await deps.client.getLayout(paneId);
+    if (
+      layout.status !== "found" ||
+      layout.paneIds.length !== boundary.affected.length ||
+      new Set(boundary.affected).size !== boundary.affected.length ||
+      layout.paneIds.some((id) => !boundary.affected.includes(id))
+    )
+      return false;
+    for (const id of boundary.affected) {
+      if (id === root.paneId) {
+        if (!(await targetMatches(id))) return false;
+      } else {
+        const proof = await child(id);
+        if (!proof || !(await targetMatches(id, proof))) return false;
+      }
+    }
+    return true;
+  }
+  return {
+    execute(
+      input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
+    ): Promise<MutationResult<TypedMutationEvidence>> {
+      return queue
+        .enqueue<MutationResult<TypedMutationEvidence>>(async () => {
+          if (blocked || !(await deps.owner.validate(input.generation)))
+            return { status: "rejected", reason: "owner-invalid" };
+          if (input.paneId === root.paneId && (input.kind === "run" || input.kind === "close"))
+            return { status: "rejected", reason: "unverified-target" };
+          const proof = input.paneId === root.paneId ? undefined : await child(input.paneId);
+          if (
+            (input.paneId !== root.paneId && !proof) ||
+            !(await targetMatches(input.paneId, proof)) ||
+            (input.kind === "resize" && !(await boundaryValid(input.paneId))) ||
+            !(await deps.owner.validate(input.generation))
+          )
+            return { status: "rejected", reason: "target-mismatch" };
+          if (!(await deps.owner.begin()))
+            return { status: "rejected", reason: "marker-unavailable" };
+          let settled = false;
+          try {
+            const fresh = proof && (await child(input.paneId));
+            if (
+              !(await deps.owner.validate(input.generation)) ||
+              (proof && JSON.stringify(fresh) !== JSON.stringify(proof)) ||
+              !(await targetMatches(input.paneId, proof)) ||
+              (input.kind === "resize" && !(await boundaryValid(input.paneId))) ||
+              !(await deps.owner.validate(input.generation))
+            )
+              return { status: "rejected", reason: "precondition-lost" };
+            const result = await deps.client.mutate(input, async (evidence) => {
+              if (input.kind === "split") {
+                if (
+                  !evidence.pane?.terminal_id ||
+                  !evidence.pane.workspace_id ||
+                  !evidence.pane.tab_id
+                )
+                  return false;
+                const spawned = await deps.client.getPane(evidence.pane.pane_id);
+                return (
+                  spawned.status === "found" &&
+                  spawned.pane.terminal_id === evidence.pane.terminal_id &&
+                  spawned.pane.workspace_id === evidence.pane.workspace_id &&
+                  spawned.pane.tab_id === evidence.pane.tab_id
+                );
+              }
+              if (input.kind === "close")
+                return (await deps.client.getPane(input.paneId)).status === "absent";
+              return targetMatches(input.paneId, proof);
+            });
+            if (
+              !(await deps.owner.validate(input.generation)) ||
+              ((input.kind !== "close" || result.status !== "applied") &&
+                !(await targetMatches(input.paneId, proof))) ||
+              (input.kind === "close" &&
+                result.status === "applied" &&
+                (await deps.client.getPane(input.paneId)).status !== "absent") ||
+              (proof && JSON.stringify(await child(input.paneId)) !== JSON.stringify(proof)) ||
+              (input.kind === "resize" && !(await boundaryValid(input.paneId)))
+            )
+              return { status: "unknown", reason: "identity-lost" };
+            settled = result.status !== "unknown";
+            return result;
+          } catch {
+            return { status: "unknown", reason: "operation-failed" };
+          } finally {
+            if (settled) deps.owner.finishKnown();
+            else {
+              blocked = true;
+              deps.owner.finishUnknown();
+            }
+          }
+        })
+        .catch(() => {
+          blocked = true;
+          deps.owner.finishUnknown();
+          return { status: "unknown" as const, reason: "guard-failed" };
+        });
     },
   };
 }

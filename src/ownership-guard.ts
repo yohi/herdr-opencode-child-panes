@@ -157,14 +157,16 @@ export async function acquireGuard(options: {
   return {
     markerPath,
     generation: generation.id,
+    binding: structuredClone(observation),
     validate,
     async begin(): Promise<boolean> {
-      if (inFlight || dirty) return false;
+      if (inFlight) return false;
       inFlight = true;
       if (!(await validate())) {
         inFlight = false;
         return false;
       }
+      if (dirty) return true;
       try {
         const file = await open(markerPath, "wx", 0o600);
         try {
@@ -186,6 +188,9 @@ export async function acquireGuard(options: {
         generation.revoke();
         return false;
       }
+    },
+    finishKnown(): void {
+      inFlight = false;
     },
     finishUnknown(): void {
       inFlight = false;

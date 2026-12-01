@@ -119,6 +119,25 @@ export function createTypedHerdrClient(options: CreateHerdrClientOptions = {}) {
   const runner = options.runner ?? defaultRunner;
   const invoke = (args: readonly string[]) => runner(path, args, timeout);
   return {
+    async getLayout(
+      paneId: string,
+    ): Promise<
+      | { readonly status: "found"; readonly paneIds: readonly string[] }
+      | { readonly status: "unknown" }
+    > {
+      if (!validPaneId(paneId)) return { status: "unknown" };
+      try {
+        const response = paneLayoutSchema.parse(
+          JSON.parse(await invoke(["pane", "layout", "--pane", paneId])),
+        );
+        const paneIds = response.result.layout.panes.map((pane) => pane.pane_id);
+        if (!paneIds.includes(paneId) || new Set(paneIds).size !== paneIds.length)
+          return { status: "unknown" };
+        return { status: "found", paneIds };
+      } catch {
+        return { status: "unknown" };
+      }
+    },
     async getPane(paneId: string): Promise<PaneReadResult> {
       if (!validPaneId(paneId)) return { status: "unknown", reason: "invalid-pane" };
       try {
