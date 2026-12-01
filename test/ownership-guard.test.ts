@@ -314,9 +314,11 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
         "/anchor/.local/state/opencode-herdr-child-panes/recovery",
       );
     } finally {
-      if (previousStateHome === undefined) process.env.XDG_STATE_HOME = undefined;
+      // biome-ignore lint/performance/noDelete: assigning undefined leaves the "undefined" string in the environment; removing the key requires delete
+      if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = previousStateHome;
-      if (previousHome === undefined) process.env.HOME = undefined;
+      // biome-ignore lint/performance/noDelete: assigning undefined leaves the "undefined" string in the environment; removing the key requires delete
+      if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
     }
   });
