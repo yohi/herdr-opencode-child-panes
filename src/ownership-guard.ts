@@ -251,6 +251,12 @@ export async function acquireGuard(options: {
       if (dirty) return true;
       try {
         const file = await open(markerPath, "wx", 0o600);
+        // From the successful exclusive create on, the marker exists on disk.
+        // Record dirty immediately so a failed write or sync keeps the
+        // dirty-marker invariant, leaves the marker in place and makes
+        // shutdown report retained instead of a release that would hide the
+        // unresolved marker.
+        dirty = true;
         try {
           await file.writeFile(JSON.stringify({ version: 1, generation: generation.id }));
           await file.sync();
@@ -263,7 +269,6 @@ export async function acquireGuard(options: {
         } finally {
           await dir.close();
         }
-        dirty = true;
         if (closing) {
           inFlight = false;
           return false;

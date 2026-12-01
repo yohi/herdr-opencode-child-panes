@@ -1,9 +1,36 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireGuard, resolveRecoveryRoot } from "../src/ownership-guard.js";
 import { acquireOwnershipLock } from "../src/ownership-lock.js";
+
+/**
+ * Lets a test fail every content write on an exclusively created marker file:
+ * the create succeeded, so the inode exists, but its content is unknown.
+ */
+const markerWriteControls = vi.hoisted(() => ({ failMarkerWrites: false }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  async function guardOpen(...args: Parameters<typeof actual.open>) {
+    const handle = await actual.open(...args);
+    if (!markerWriteControls.failMarkerWrites || args[1] !== "wx") return handle;
+    return new Proxy(handle, {
+      get(target, property) {
+        if (property === "writeFile") {
+          return async () => {
+            throw Object.assign(new Error("injected marker write failure"), { code: "EIO" });
+          };
+        }
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function"
+          ? (value as (...a: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+  }
+  return { ...actual, open: guardOpen };
+});
 
 const root = {
   server: { pid: 1234, version: "2.3.2", urls: ["http://127.0.0.1:9999"] },
@@ -191,6 +218,21 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     ).toBe("retained");
     expect(await readFile(`${guard.markerPath}.clearing`, "utf8")).toBe("foreign");
     expect(await readFile(guard.markerPath, "utf8")).toBeTruthy();
+  });
+  it("records and retains a marker whose content write failed after creation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-partial-"));
+    dirs.push(dir);
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
+    if (!guard) throw new Error("missing owner");
+    markerWriteControls.failMarkerWrites = true;
+    try {
+      expect(await guard.begin()).toBe(false);
+      expect(await lstat(guard.markerPath)).toBeTruthy();
+    } finally {
+      markerWriteControls.failMarkerWrites = false;
+    }
+    expect(await guard.shutdown()).toBe("retained");
+    expect(await acquireGuard({ recoveryHome: dir, observe: async () => root })).toBeUndefined();
   });
   it("rejects a begin whose identity validation overlaps shutdown", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
