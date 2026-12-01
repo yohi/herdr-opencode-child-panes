@@ -1,6 +1,9 @@
 import { acquireGuard } from "./ownership-guard.js";
 import { quoteShell } from "./shell-quote.js";
 
+export { showExistingPassiveSession } from "./passive-existing.js";
+export type { PassiveSessionInput, PassiveSessionResult } from "./passive-existing.js";
+
 const PASSIVE_MARKER = "HERDR_CHILD_PANES_PASSIVE";
 // Preserve a startup marker even if another component later changes its
 // process environment or the TUI reloads this boundary.
