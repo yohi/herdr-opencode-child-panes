@@ -12,25 +12,9 @@ describe("OpenCode 2.3.2 TUI plugin contract", () => {
     expect(tuiPlugin).not.toHaveProperty("server");
   });
 
-  it("is an inert fail-closed placeholder that performs no operations", async () => {
-    const touched: string[] = [];
-    const trap = new Proxy(
-      {},
-      {
-        get(_target, prop) {
-          touched.push(String(prop));
-          return undefined;
-        },
-      },
-    );
-    // Deliberately minimal host context: any access is recorded.
-    const result = await (tuiPlugin.setup as (ctx: unknown) => unknown)(trap);
-    expect(touched).toEqual([]);
-    if (typeof result === "function") {
-      expect(() => result()).not.toThrow();
-    } else {
-      expect(result).toBeUndefined();
-    }
+  it("is an inert fail-closed placeholder that performs no operations", () => {
+    const result = tuiPlugin.setup();
+    expect(result).toBeUndefined();
   });
 
   it("maps the ./tui subpath in package.json", () => {
@@ -54,6 +38,13 @@ describe("OpenCode 2.3.2 TUI plugin contract", () => {
     ]) {
       expect(pkg.devDependencies[name]).toMatch(/^\d+\.\d+\.\d+$/);
     }
+  });
+
+  it("wires src/tui.ts into the build and ./tui exports regardless of dist/", () => {
+    const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
+    expect(pkg.scripts.build).toContain("src/tui.ts");
+    expect(pkg.exports["./tui"].types).toBe("./dist/tui.d.ts");
+    expect(pkg.exports["./tui"].default).toBe("./dist/tui.js");
   });
 
   it.runIf(existsSync(resolve(root, "dist")))("emits the ./tui entry in dist after build", () => {

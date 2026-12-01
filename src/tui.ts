@@ -1,5 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui";
 
+type SetupResult = ReturnType<Plugin.Definition["setup"]>;
+
 /**
  * Native OpenCode 2.3.2 TUI plugin entry (`./tui` package subpath).
  *
@@ -9,7 +11,7 @@ import type { Plugin } from "@opencode/plugin/tui";
  */
 const definition = {
   id: "herdr-opencode-child-panes",
-  setup() {
+  setup(): SetupResult {
     return undefined;
   },
 } satisfies Plugin.Definition;
