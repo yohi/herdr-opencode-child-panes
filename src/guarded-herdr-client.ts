@@ -1,0 +1,282 @@
+import { createAsyncQueue } from "./async-queue.js";
+import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
+import { type MutationResult, classifyMutation } from "./mutation-result.js";
+import type { ShutdownEvidence, acquireGuard } from "./ownership-guard.js";
+
+type Operation = "split" | "run" | "resize" | "close";
+
+/**
+ * Experimental adapter seam only. Target-specific authorization and result
+ * evidence must be implemented before this can be connected to Herdr.
+ */
+export function createGuardedHerdrClient(deps: {
+  readonly authorize: (kind: Operation) => Promise<boolean>;
+  readonly begin: () => Promise<boolean>;
+  readonly validate: () => Promise<boolean>;
+  readonly quarantine: () => void;
+}) {
+  const queue = createAsyncQueue();
+  let blocked = false;
+  return {
+    execute<T>(
+      kind: Operation,
+      dispatch: () => Promise<{ readonly kind: "admitted" | "not-applied" }>,
+      verify: () => Promise<T | undefined>,
+    ): Promise<MutationResult<T>> {
+      return queue.enqueue(async () => {
+        if (blocked) return { status: "rejected", reason: "quarantined" };
+        try {
+          if (!(await deps.validate()) || !(await deps.authorize(kind)) || !(await deps.begin())) {
+            return { status: "rejected", reason: "not-authorized" };
+          }
+          if (!(await deps.validate()) || !(await deps.authorize(kind))) {
+            blocked = true;
+            deps.quarantine();
+            return { status: "rejected", reason: "authorization-lost" };
+          }
+          const result = await classifyMutation(dispatch, verify);
+          if (!(await deps.validate())) {
+            blocked = true;
+            deps.quarantine();
+            return { status: "unknown", reason: "authorization-lost" };
+          }
+          // Until safe marker settlement is implemented, never permit a second mutation.
+          blocked = true;
+          deps.quarantine();
+          return result;
+        } catch {
+          blocked = true;
+          deps.quarantine();
+          return { status: "unknown", reason: "guard-failed" };
+        }
+      });
+    },
+  };
+}
+
+type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
+type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+
+export interface ChildEvidence {
+  readonly rootSessionId: string;
+  readonly rootIncarnation: number;
+  readonly serverPid: number;
+  readonly serverVersion: string;
+  readonly serverUrl: string;
+  readonly herdrSession: string;
+  readonly socketPath: string;
+  readonly ownerGeneration: string;
+  readonly paneId: string;
+  readonly terminalId: string;
+  readonly workspaceId: string;
+  readonly tabId: string;
+  readonly launchId: string;
+  readonly launchGeneration: string;
+  readonly sessionId: string;
+  readonly sessionIncarnation: number;
+  readonly expiresAt: number;
+  readonly dedicated: boolean;
+  readonly valid: boolean;
+}
+
+export function createTargetGuardedHerdrClient(deps: {
+  readonly owner: Owner;
+  readonly client: TypedClient;
+  readonly childEvidence: (paneId: string) => Promise<ChildEvidence | undefined>;
+  readonly resizeBoundary: (
+    paneId: string,
+  ) => Promise<{ readonly complete: boolean; readonly affected: readonly string[] } | undefined>;
+}) {
+  const queue = createAsyncQueue();
+  let blocked = false;
+  let stopping = false;
+  const requests = new Set<Promise<unknown>>();
+  let shutdownPromise: Promise<"released" | "retained" | "pending"> | undefined;
+  const root = deps.owner.binding.pane;
+  async function child(paneId: string): Promise<ChildEvidence | undefined> {
+    const proof = await deps.childEvidence(paneId);
+    if (
+      !proof ||
+      proof.valid !== true ||
+      proof.dedicated !== true ||
+      proof.paneId !== paneId ||
+      proof.ownerGeneration !== deps.owner.generation ||
+      proof.rootSessionId !== deps.owner.binding.session.id ||
+      proof.serverPid !== deps.owner.binding.server.pid ||
+      proof.rootIncarnation !== deps.owner.binding.session.created ||
+      proof.serverVersion !== deps.owner.binding.server.version ||
+      proof.serverUrl !== deps.owner.binding.server.urls[0] ||
+      proof.herdrSession !== root.herdrSession ||
+      proof.socketPath !== root.socketPath ||
+      !Number.isFinite(proof.expiresAt) ||
+      proof.expiresAt <= Date.now() ||
+      !proof.terminalId ||
+      !proof.workspaceId ||
+      !proof.tabId ||
+      !proof.launchId ||
+      !proof.launchGeneration ||
+      !proof.sessionId ||
+      !Number.isFinite(proof.sessionIncarnation)
+    )
+      return;
+    return structuredClone(proof);
+  }
+  async function targetMatches(paneId: string, proof?: ChildEvidence): Promise<boolean> {
+    const target = await deps.client.getPane(paneId);
+    const expected = proof ?? (paneId === root.paneId ? root : undefined);
+    return (
+      target.status === "found" &&
+      expected !== undefined &&
+      target.pane.pane_id === paneId &&
+      target.pane.terminal_id === expected.terminalId &&
+      target.pane.workspace_id === expected.workspaceId &&
+      target.pane.tab_id === expected.tabId
+    );
+  }
+  async function boundaryValid(paneId: string): Promise<boolean> {
+    const boundary = await deps.resizeBoundary(paneId);
+    if (
+      !boundary ||
+      boundary.complete !== true ||
+      !boundary.affected.includes(paneId) ||
+      boundary.affected.length === 0
+    )
+      return false;
+    const layout = await deps.client.getLayout(paneId);
+    if (
+      layout.status !== "found" ||
+      layout.paneIds.length !== boundary.affected.length ||
+      new Set(boundary.affected).size !== boundary.affected.length ||
+      layout.paneIds.some((id) => !boundary.affected.includes(id))
+    )
+      return false;
+    for (const id of boundary.affected) {
+      if (id === root.paneId) {
+        if (!(await targetMatches(id))) return false;
+      } else {
+        const proof = await child(id);
+        if (!proof || !(await targetMatches(id, proof))) return false;
+      }
+    }
+    return true;
+  }
+  return {
+    shutdown(provideEvidence?: () => Promise<ShutdownEvidence | undefined>) {
+      if (!shutdownPromise) {
+        stopping = true;
+        deps.owner.stopAccepting();
+        shutdownPromise = queue.enqueue(async () => {
+          await Promise.allSettled([...requests]);
+          return deps.owner.shutdown(provideEvidence);
+        });
+      }
+      return shutdownPromise;
+    },
+    execute(
+      input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
+    ): Promise<MutationResult<TypedMutationEvidence>> {
+      // The caller keeps ownership of the object it passed; capture it
+      // synchronously so a later mutation cannot change the matched target or
+      // the dispatched content.
+      const captured = structuredClone(input);
+      if (stopping || !deps.owner.reserveRequest())
+        return Promise.resolve({ status: "rejected", reason: "stopping" });
+      const request = queue
+        .enqueue<MutationResult<TypedMutationEvidence>>(async () => {
+          if (stopping || blocked || !(await deps.owner.validate(captured.generation)))
+            return { status: "rejected", reason: "owner-invalid" };
+          if (
+            captured.paneId === root.paneId &&
+            (captured.kind === "run" || captured.kind === "close")
+          )
+            return { status: "rejected", reason: "unverified-target" };
+          const proof = captured.paneId === root.paneId ? undefined : await child(captured.paneId);
+          if (
+            (captured.paneId !== root.paneId && !proof) ||
+            !(await targetMatches(captured.paneId, proof)) ||
+            (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+            !(await deps.owner.validate(captured.generation))
+          )
+            return { status: "rejected", reason: "target-mismatch" };
+          if (!(await deps.owner.begin()))
+            return { status: "rejected", reason: "marker-unavailable" };
+          let settled = false;
+          try {
+            const fresh = proof && (await child(captured.paneId));
+            if (
+              !(await deps.owner.validate(captured.generation)) ||
+              (proof && JSON.stringify(fresh) !== JSON.stringify(proof)) ||
+              !(await targetMatches(captured.paneId, proof)) ||
+              (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+              !(await deps.owner.validate(captured.generation)) ||
+              stopping ||
+              !deps.owner.isAccepting() ||
+              // The async re-validations above take time; last check before
+              // dispatch is the evidence TTL itself, so expired proof never
+              // reaches mutate.
+              (proof && proof.expiresAt <= Date.now())
+            )
+              return { status: "rejected", reason: "precondition-lost" };
+            const result = await deps.client.mutate(captured, async (evidence) => {
+              if (captured.kind === "split") {
+                if (
+                  !evidence.pane?.terminal_id ||
+                  !evidence.pane.workspace_id ||
+                  !evidence.pane.tab_id
+                )
+                  return false;
+                const spawned = await deps.client.getPane(evidence.pane.pane_id);
+                return (
+                  spawned.status === "found" &&
+                  spawned.pane.terminal_id === evidence.pane.terminal_id &&
+                  spawned.pane.workspace_id === evidence.pane.workspace_id &&
+                  spawned.pane.tab_id === evidence.pane.tab_id
+                );
+              }
+              if (captured.kind === "close")
+                return (await deps.client.getPane(captured.paneId)).status === "absent";
+              return targetMatches(captured.paneId, proof);
+            });
+            if (
+              !(await deps.owner.validate(captured.generation)) ||
+              ((captured.kind !== "close" || result.status !== "applied") &&
+                !(await targetMatches(captured.paneId, proof))) ||
+              (captured.kind === "close" &&
+                result.status === "applied" &&
+                (await deps.client.getPane(captured.paneId)).status !== "absent") ||
+              // A verified close removes the pane, so post-close evidence is gone by
+              // definition; classify applied closes from pre-operation proof, owner
+              // generation and verified pane absence (B01 result contract, F-002).
+              ((captured.kind !== "close" || result.status !== "applied") &&
+                proof &&
+                JSON.stringify(await child(captured.paneId)) !== JSON.stringify(proof)) ||
+              (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+              !(await deps.owner.validate(captured.generation))
+            )
+              return { status: "unknown", reason: "identity-lost" };
+            settled = result.status !== "unknown";
+            return result;
+          } catch {
+            return { status: "unknown", reason: "operation-failed" };
+          } finally {
+            if (settled) deps.owner.finishKnown();
+            else {
+              blocked = true;
+              deps.owner.finishUnknown();
+            }
+          }
+        })
+        .catch(() => {
+          blocked = true;
+          deps.owner.finishUnknown();
+          return { status: "unknown" as const, reason: "guard-failed" };
+        })
+        .finally(() => {
+          deps.owner.finishRequest();
+          requests.delete(request);
+        });
+      requests.add(request);
+      return request;
+    },
+  };
+}
