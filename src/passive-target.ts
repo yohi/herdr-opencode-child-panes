@@ -1,4 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { isVerifiedGuardedSplit } from "./guarded-herdr-client.js";
+import type { TypedMutationEvidence } from "./herdr-client.js";
+import type { MutationResult } from "./mutation-result.js";
+import type { acquireGuard } from "./ownership-guard.js";
+import { quoteShell } from "./shell-quote.js";
 
 // This is only the untrusted-input boundary. A parsed target is not proof of
 // ownership, pane creation, launch freshness, or session existence.
@@ -61,6 +67,7 @@ const targetSchema = z.strictObject({
 });
 
 export type PassiveTarget = z.infer<typeof targetSchema>;
+type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
 
 export function decodePassiveTarget(
   input: string | undefined,
@@ -87,4 +94,97 @@ export function decodePassiveTarget(
   } catch {
     return;
   }
+}
+
+/** The split argument must be the result returned by the owner's guarded client. */
+export async function issuePassiveTarget(
+  owner: Owner,
+  split: MutationResult<TypedMutationEvidence>,
+  child: PassiveTarget["child"],
+  launchGeneration: string,
+): Promise<PassiveTarget | undefined> {
+  try {
+    if (!(await owner.validate()) || !owner.isAccepting()) return;
+    if (
+      split.status !== "applied" ||
+      !isVerifiedGuardedSplit(owner, split) ||
+      split.value.kind !== "split" ||
+      !split.value.pane
+    )
+      return;
+    const pane = split.value.pane;
+    const binding = owner.getBinding();
+    if (
+      pane.pane_id === binding.pane.paneId ||
+      pane.workspace_id !== binding.pane.workspaceId ||
+      pane.tab_id !== binding.pane.tabId
+    )
+      return;
+    const now = Date.now();
+    const candidate = {
+      version: 1,
+      launchId: randomUUID(),
+      launchGeneration,
+      ownerGeneration: owner.generation,
+      issuedAt: now,
+      expiresAt: now + 60_000,
+      server: {
+        pid: binding.server.pid,
+        version: binding.server.version,
+        canonicalUrl: binding.server.urls[0],
+      },
+      root: { sessionId: binding.session.id, incarnation: binding.session.created },
+      child: {
+        sessionId: child.sessionId,
+        incarnation: child.incarnation,
+        location: { directory: child.location.directory, workspaceID: child.location.workspaceID },
+      },
+      pane: {
+        paneId: pane.pane_id,
+        terminalId: pane.terminal_id,
+        herdrSession: binding.pane.herdrSession,
+        socketPath: binding.pane.socketPath,
+        workspaceId: pane.workspace_id,
+        tabId: pane.tab_id,
+      },
+    };
+    const target = decodePassiveTarget(JSON.stringify(candidate), now);
+    if (!target || !(await owner.validate()) || !owner.isAccepting()) return;
+    return target;
+  } catch {
+    return;
+  }
+}
+
+export function encodePassiveTarget(target: PassiveTarget): string | undefined {
+  try {
+    const encoded = JSON.stringify(target);
+    return decodePassiveTarget(encoded) ? encoded : undefined;
+  } catch {
+    return;
+  }
+}
+
+/** Expected identity must come from an independently verified source, not the handoff. */
+export function correlatePassiveTarget(
+  encoded: string | undefined,
+  expected: PassiveTarget,
+): PassiveTarget | undefined {
+  try {
+    const target = decodePassiveTarget(encoded);
+    const reference = decodePassiveTarget(JSON.stringify(expected));
+    if (!target || !reference || JSON.stringify(target) !== JSON.stringify(reference)) return;
+    return target;
+  } catch {
+    return;
+  }
+}
+
+/** This only builds a non-secret command; it grants no authority to run it. */
+export function buildPassiveTargetCommand(target: PassiveTarget): string | undefined {
+  const encoded = encodePassiveTarget(target);
+  if (!encoded) return;
+  const captured = decodePassiveTarget(encoded);
+  if (!captured) return;
+  return `HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET=${quoteShell(encoded)} opencode ${quoteShell(captured.child.location.directory)} --server ${quoteShell(captured.server.canonicalUrl)}`;
 }

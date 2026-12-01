@@ -56,6 +56,16 @@ export function createGuardedHerdrClient(deps: {
 
 type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
 type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+const verifiedSplits = new WeakMap<object, { readonly owner: Owner; readonly snapshot: string }>();
+
+/** In-process provenance only; cloned, modified or foreign-owner results are not accepted. */
+export function isVerifiedGuardedSplit(
+  owner: Owner,
+  result: MutationResult<TypedMutationEvidence>,
+): boolean {
+  const proof = verifiedSplits.get(result);
+  return proof?.owner === owner && proof.snapshot === JSON.stringify(result);
+}
 
 export interface ChildEvidence {
   readonly rootSessionId: string;
@@ -255,6 +265,8 @@ export function createTargetGuardedHerdrClient(deps: {
             )
               return { status: "unknown", reason: "identity-lost" };
             settled = result.status !== "unknown";
+            if (captured.kind === "split" && result.status === "applied")
+              verifiedSplits.set(result, { owner: deps.owner, snapshot: JSON.stringify(result) });
             return result;
           } catch {
             return { status: "unknown", reason: "operation-failed" };
