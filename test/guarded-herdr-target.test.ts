@@ -447,6 +447,45 @@ describe.skipIf(process.platform !== "linux")(
         expect(runner.mock.calls.filter((call) => call[1][1] === "close")).toHaveLength(1);
       });
     });
+    it("classifies an applied close from the pre-operation proof, not post-close evidence", async () => {
+      await withOwner(
+        "target-close-proof-",
+        async ({ owner }) => {
+          let closed = false;
+          const missing = Object.assign(new Error("missing"), {
+            code: 1,
+            stdout: JSON.stringify({
+              id: "1",
+              error: { code: "pane_not_found", message: "missing" },
+            }),
+          });
+          const runner = vi.fn<Runner>(async (_path, args) => {
+            if (args[1] === "get") {
+              if (args[2] === "child" && closed) throw missing;
+              return JSON.stringify({ result: { pane: childPane } });
+            }
+            if (args[1] === "close") {
+              closed = true;
+              return JSON.stringify({ result: { type: "ok" } });
+            }
+            throw new Error("unexpected");
+          });
+          const proof = makeProof(owner);
+          const guard = createGuard(owner, runner, {
+            // A real provider resolves the pane, so its evidence vanishes with the pane.
+            childEvidence: async (id) => (id === "child" && !closed ? proof : undefined),
+          });
+          const result = await guard.execute({
+            kind: "close" as const,
+            paneId: "child",
+            generation: owner.generation,
+          });
+          expect(result.status).toBe("applied");
+          expect(runner.mock.calls.filter((call) => call[1][1] === "close")).toHaveLength(1);
+        },
+        { teardown: (owner) => owner.finishUnknown() },
+      );
+    });
     it("stops new and queued operations while shutdown waits for an in-flight result", async () => {
       await withOwner("target-shutdown-", async ({ owner, dir }) => {
         const { runner, rejectSplit, started } = createSplitHangRunner();

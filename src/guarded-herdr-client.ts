@@ -104,7 +104,6 @@ export function createTargetGuardedHerdrClient(deps: {
       proof.rootSessionId !== deps.owner.binding.session.id ||
       proof.serverPid !== deps.owner.binding.server.pid ||
       proof.rootIncarnation !== deps.owner.binding.session.created ||
-      proof.rootIncarnation !== deps.owner.binding.session.created ||
       proof.serverVersion !== deps.owner.binding.server.version ||
       proof.serverUrl !== deps.owner.binding.server.urls[0] ||
       proof.herdrSession !== root.herdrSession ||
@@ -234,7 +233,12 @@ export function createTargetGuardedHerdrClient(deps: {
               (input.kind === "close" &&
                 result.status === "applied" &&
                 (await deps.client.getPane(input.paneId)).status !== "absent") ||
-              (proof && JSON.stringify(await child(input.paneId)) !== JSON.stringify(proof)) ||
+              // A verified close removes the pane, so post-close evidence is gone by
+              // definition; classify applied closes from pre-operation proof, owner
+              // generation and verified pane absence (B01 result contract, F-002).
+              ((input.kind !== "close" || result.status !== "applied") &&
+                proof &&
+                JSON.stringify(await child(input.paneId)) !== JSON.stringify(proof)) ||
               (input.kind === "resize" && !(await boundaryValid(input.paneId))) ||
               !(await deps.owner.validate(input.generation))
             )
