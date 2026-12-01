@@ -175,39 +175,50 @@ export function createTargetGuardedHerdrClient(deps: {
     execute(
       input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
     ): Promise<MutationResult<TypedMutationEvidence>> {
+      // The caller keeps ownership of the object it passed; capture it
+      // synchronously so a later mutation cannot change the matched target or
+      // the dispatched content.
+      const captured = structuredClone(input);
       if (stopping || !deps.owner.reserveRequest())
         return Promise.resolve({ status: "rejected", reason: "stopping" });
       const request = queue
         .enqueue<MutationResult<TypedMutationEvidence>>(async () => {
-          if (stopping || blocked || !(await deps.owner.validate(input.generation)))
+          if (stopping || blocked || !(await deps.owner.validate(captured.generation)))
             return { status: "rejected", reason: "owner-invalid" };
-          if (input.paneId === root.paneId && (input.kind === "run" || input.kind === "close"))
-            return { status: "rejected", reason: "unverified-target" };
-          const proof = input.paneId === root.paneId ? undefined : await child(input.paneId);
           if (
-            (input.paneId !== root.paneId && !proof) ||
-            !(await targetMatches(input.paneId, proof)) ||
-            (input.kind === "resize" && !(await boundaryValid(input.paneId))) ||
-            !(await deps.owner.validate(input.generation))
+            captured.paneId === root.paneId &&
+            (captured.kind === "run" || captured.kind === "close")
+          )
+            return { status: "rejected", reason: "unverified-target" };
+          const proof = captured.paneId === root.paneId ? undefined : await child(captured.paneId);
+          if (
+            (captured.paneId !== root.paneId && !proof) ||
+            !(await targetMatches(captured.paneId, proof)) ||
+            (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+            !(await deps.owner.validate(captured.generation))
           )
             return { status: "rejected", reason: "target-mismatch" };
           if (!(await deps.owner.begin()))
             return { status: "rejected", reason: "marker-unavailable" };
           let settled = false;
           try {
-            const fresh = proof && (await child(input.paneId));
+            const fresh = proof && (await child(captured.paneId));
             if (
-              !(await deps.owner.validate(input.generation)) ||
+              !(await deps.owner.validate(captured.generation)) ||
               (proof && JSON.stringify(fresh) !== JSON.stringify(proof)) ||
-              !(await targetMatches(input.paneId, proof)) ||
-              (input.kind === "resize" && !(await boundaryValid(input.paneId))) ||
-              !(await deps.owner.validate(input.generation)) ||
+              !(await targetMatches(captured.paneId, proof)) ||
+              (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+              !(await deps.owner.validate(captured.generation)) ||
               stopping ||
-              !deps.owner.isAccepting()
+              !deps.owner.isAccepting() ||
+              // The async re-validations above take time; last check before
+              // dispatch is the evidence TTL itself, so expired proof never
+              // reaches mutate.
+              (proof && proof.expiresAt <= Date.now())
             )
               return { status: "rejected", reason: "precondition-lost" };
-            const result = await deps.client.mutate(input, async (evidence) => {
-              if (input.kind === "split") {
+            const result = await deps.client.mutate(captured, async (evidence) => {
+              if (captured.kind === "split") {
                 if (
                   !evidence.pane?.terminal_id ||
                   !evidence.pane.workspace_id ||
@@ -222,25 +233,25 @@ export function createTargetGuardedHerdrClient(deps: {
                   spawned.pane.tab_id === evidence.pane.tab_id
                 );
               }
-              if (input.kind === "close")
-                return (await deps.client.getPane(input.paneId)).status === "absent";
-              return targetMatches(input.paneId, proof);
+              if (captured.kind === "close")
+                return (await deps.client.getPane(captured.paneId)).status === "absent";
+              return targetMatches(captured.paneId, proof);
             });
             if (
-              !(await deps.owner.validate(input.generation)) ||
-              ((input.kind !== "close" || result.status !== "applied") &&
-                !(await targetMatches(input.paneId, proof))) ||
-              (input.kind === "close" &&
+              !(await deps.owner.validate(captured.generation)) ||
+              ((captured.kind !== "close" || result.status !== "applied") &&
+                !(await targetMatches(captured.paneId, proof))) ||
+              (captured.kind === "close" &&
                 result.status === "applied" &&
-                (await deps.client.getPane(input.paneId)).status !== "absent") ||
+                (await deps.client.getPane(captured.paneId)).status !== "absent") ||
               // A verified close removes the pane, so post-close evidence is gone by
               // definition; classify applied closes from pre-operation proof, owner
               // generation and verified pane absence (B01 result contract, F-002).
-              ((input.kind !== "close" || result.status !== "applied") &&
+              ((captured.kind !== "close" || result.status !== "applied") &&
                 proof &&
-                JSON.stringify(await child(input.paneId)) !== JSON.stringify(proof)) ||
-              (input.kind === "resize" && !(await boundaryValid(input.paneId))) ||
-              !(await deps.owner.validate(input.generation))
+                JSON.stringify(await child(captured.paneId)) !== JSON.stringify(proof)) ||
+              (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+              !(await deps.owner.validate(captured.generation))
             )
               return { status: "unknown", reason: "identity-lost" };
             settled = result.status !== "unknown";

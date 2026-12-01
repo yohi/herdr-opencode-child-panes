@@ -359,6 +359,68 @@ describe.skipIf(process.platform !== "linux")(
         expect(runner).not.toHaveBeenCalled();
       });
     });
+    it("rejects evidence that expires while the final preflight is stalled", async () => {
+      await withOwner("target-expiry-window-", async ({ owner }) => {
+        const bridge = createDeferredBridge();
+        const runner = createSecondGetGateBridgeRunner(
+          bridge,
+          JSON.stringify({ result: { pane: childPane } }),
+        );
+        let now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+        try {
+          const proof = makeProof(owner, { expiresAt: now + 60000 });
+          const guard = createGuard(owner, runner, { childEvidence: async () => proof });
+          const operation = guard.execute({
+            kind: "run" as const,
+            paneId: "child",
+            command: "echo x",
+            generation: owner.generation,
+          });
+          await bridge.ready;
+          now += 70000;
+          bridge.open(JSON.stringify({ result: { pane: childPane } }));
+          const result = await operation;
+          expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(0);
+          expect(result.status).toBe("rejected");
+          if (result.status !== "rejected") throw new Error("unexpected status");
+          expect(result.reason).toBe("precondition-lost");
+        } finally {
+          clock.mockRestore();
+        }
+      });
+    });
+    it("binds matching and dispatch to the request captured at execute time", async () => {
+      await withOwner(
+        "target-input-capture-",
+        async ({ owner }) => {
+          const runner = vi.fn<Runner>(async (_path, args) => {
+            if (args[1] === "get") return JSON.stringify({ result: { pane: childPane } });
+            if (args[1] === "run") return "";
+            throw new Error("unexpected");
+          });
+          const proof = makeProof(owner);
+          const guard = createGuard(owner, runner, { childEvidence: async () => proof });
+          const input = {
+            kind: "run" as const,
+            paneId: "child",
+            command: "echo x",
+            generation: owner.generation,
+          };
+          const pending = guard.execute(input);
+          // The caller keeps mutating its object after dispatching; the queued
+          // preflight must stay bound to the request as captured.
+          input.paneId = "unrelated";
+          input.command = "echo replaced";
+          const result = await pending;
+          expect(result.status).toBe("applied");
+          const dispatched = runner.mock.calls.filter((call) => call[1][1] === "run");
+          expect(dispatched).toHaveLength(1);
+          expect(dispatched[0][1]).toEqual(["pane", "run", "child", "echo x"]);
+        },
+        { teardown: (owner) => owner.finishUnknown() },
+      );
+    });
     it("does not dispatch run without child attribution", async () => {
       await withOwner("target-no-proof-", async ({ owner }) => {
         const runner = vi.fn<Runner>();
