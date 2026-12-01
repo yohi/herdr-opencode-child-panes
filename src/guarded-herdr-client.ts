@@ -217,7 +217,8 @@ export function createTargetGuardedHerdrClient(deps: {
                 result.status === "applied" &&
                 (await deps.client.getPane(input.paneId)).status !== "absent") ||
               (proof && JSON.stringify(await child(input.paneId)) !== JSON.stringify(proof)) ||
-              (input.kind === "resize" && !(await boundaryValid(input.paneId)))
+              (input.kind === "resize" && !(await boundaryValid(input.paneId))) ||
+              !(await deps.owner.validate(input.generation))
             )
               return { status: "unknown", reason: "identity-lost" };
             settled = result.status !== "unknown";
