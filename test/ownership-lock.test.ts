@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { acquireOwnershipLock } from "../src/ownership-lock.js";
+import { readFirstStdout, spawnNodeScript } from "../test-support/herdr-child-process.js";
 
 const server = { pid: 12345, version: "2.3.2", canonicalUrl: "http://127.0.0.1:4096" };
 const leases: Array<{ release(): Promise<void> }> = [];
@@ -56,15 +56,9 @@ describe.skipIf(process.platform !== "linux")("Linux abstract ownership lock", (
       console.log(lock ? "ACQUIRED" : "DENIED");
       if (lock) process.stdin.resume();
     `;
-    const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = spawnNodeScript(script);
     try {
-      const output = await new Promise<string>((resolve, reject) => {
-        child.stdout.once("data", (data: Buffer) => resolve(data.toString()));
-        child.once("error", reject);
-        child.once("exit", (code) => reject(new Error(`child exited early: ${code}`)));
-      });
+      const output = await readFirstStdout(child, (code) => `child exited early: ${code}`);
       expect(output.trim()).toBe("ACQUIRED");
       expect(await acquireOwnershipLock(key)).toBeUndefined();
       const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
