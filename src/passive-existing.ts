@@ -44,6 +44,48 @@ export type PassiveSessionResult =
   | { readonly status: "attached"; readonly target: PassiveTarget }
   | { readonly status: "rejected"; readonly reason: string };
 
+export interface ChildCompletion {
+  readonly version: 1;
+  readonly target: PassiveTarget;
+  readonly completedAt: number;
+}
+export interface ChildStatus {
+  readonly version: 1;
+  readonly target: PassiveTarget;
+  readonly routeSessionId: string;
+  readonly observedAt: number;
+  readonly expiresAt: number;
+}
+const confirmedResults = new WeakMap<object, string>();
+const statusUpdates = new WeakMap<object, Promise<void>>();
+
+/** Only an unmodified local result from successful post-navigation checks can be published. */
+export function createChildCompletion(result: PassiveSessionResult): ChildCompletion | undefined {
+  try {
+    if (result.status !== "attached" || confirmedResults.get(result) !== JSON.stringify(result))
+      return;
+    if (!decodePassiveTarget(JSON.stringify(result.target))) return;
+    return { version: 1, target: structuredClone(result.target), completedAt: Date.now() };
+  } catch {
+    return;
+  }
+}
+
+/** Writes non-secret completion through the supplied existing storage adapter. */
+export async function publishChildCompletion(
+  result: PassiveSessionResult,
+  write: (completion: ChildCompletion) => Promise<void>,
+): Promise<boolean> {
+  const completion = createChildCompletion(result);
+  if (!completion) return false;
+  try {
+    await write(completion);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 class Denied extends Error {
   constructor(readonly reason: string) {
     super(reason);
@@ -53,9 +95,25 @@ function requireCondition(condition: unknown, reason: string): asserts condition
   if (!condition) throw new Denied(reason);
 }
 
-async function observe(input: PassiveSessionInput, target: PassiveTarget): Promise<string> {
+export type TargetObservationInput = Pick<
+  PassiveSessionInput,
+  "encoded" | "launchEvidence" | "client" | "location" | "paneContext" | "paneClient"
+>;
+
+/** Read-only observations; throws when the target cannot be independently confirmed. */
+async function observe(
+  input: TargetObservationInput,
+  target: PassiveTarget,
+  active: boolean,
+): Promise<string> {
+  function matches(evidence: PassiveTarget | undefined): boolean {
+    if (!evidence) return false;
+    if (!active) return Boolean(correlatePassiveTarget(input.encoded, evidence));
+    const bound = JSON.stringify(target);
+    return input.encoded === bound && JSON.stringify(evidence) === bound;
+  }
   const evidence = await input.launchEvidence();
-  requireCondition(evidence && correlatePassiveTarget(input.encoded, evidence), "launch-invalid");
+  requireCondition(matches(evidence), "launch-invalid");
   const info = await input.client.server.info();
   requireCondition(
     info.pid === target.server.pid &&
@@ -127,10 +185,7 @@ async function observe(input: PassiveSessionInput, target: PassiveTarget): Promi
         "root-mismatch",
       );
       const latestEvidence = await input.launchEvidence();
-      requireCondition(
-        latestEvidence && correlatePassiveTarget(input.encoded, latestEvidence),
-        "launch-invalid",
-      );
+      requireCondition(matches(latestEvidence), "launch-invalid");
       return JSON.stringify(chain);
     }
     requireCondition(
@@ -142,6 +197,85 @@ async function observe(input: PassiveSessionInput, target: PassiveTarget): Promi
   throw new Denied("ancestry-depth");
 }
 
+export function observePassiveTarget(
+  input: TargetObservationInput,
+  target: PassiveTarget,
+): Promise<string> {
+  return observe(input, target, false);
+}
+
+/** Only use after a Root-confirmed launch; this does not itself grant authority. */
+export function observeActiveTarget(
+  input: TargetObservationInput,
+  target: PassiveTarget,
+): Promise<string> {
+  return observe(input, target, true);
+}
+
+/**
+ * Caller schedules this heartbeat. An unsuccessful current observation attempts
+ * to clear the old notification; otherwise its short TTL bounds staleness.
+ */
+export function publishChildStatus(
+  result: PassiveSessionResult,
+  supplied: PassiveSessionInput,
+  write: (status: ChildStatus | undefined) => Promise<void>,
+): Promise<boolean> {
+  const previous = statusUpdates.get(result) ?? Promise.resolve();
+  const update = previous.then(() => publishChildStatusNow(result, supplied, write));
+  statusUpdates.set(
+    result,
+    update.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return update;
+}
+
+async function publishChildStatusNow(
+  result: PassiveSessionResult,
+  supplied: PassiveSessionInput,
+  write: (status: ChildStatus | undefined) => Promise<void>,
+): Promise<boolean> {
+  try {
+    requireCondition(
+      result.status === "attached" && confirmedResults.get(result) === JSON.stringify(result),
+      "unconfirmed",
+    );
+    const target = structuredClone(result.target);
+    const input = { ...supplied, paneContext: { ...supplied.paneContext } };
+    requireCondition(input.passive.passive, "not-passive");
+    const current = input.router.current();
+    requireCondition(
+      current.type === "session" && current.sessionID === target.child.sessionId,
+      "route-mismatch",
+    );
+    await observeActiveTarget(input, target);
+    const latest = input.router.current();
+    requireCondition(
+      latest.type === "session" && latest.sessionID === target.child.sessionId,
+      "route-mismatch",
+    );
+    const observedAt = Date.now();
+    await write({
+      version: 1,
+      target,
+      routeSessionId: target.child.sessionId,
+      observedAt,
+      expiresAt: observedAt + 5_000,
+    });
+    return true;
+  } catch {
+    try {
+      await write(undefined);
+    } catch {
+      /* TTL still bounds stale notification. */
+    }
+    return false;
+  }
+}
+
 /** Child-side confirmation only; this neither signals Root success nor provides enduring ownership. */
 export async function showExistingPassiveSession(
   supplied: PassiveSessionInput,
@@ -151,27 +285,29 @@ export async function showExistingPassiveSession(
     requireCondition(input.passive.passive, "not-passive");
     const target = decodePassiveTarget(input.encoded);
     requireCondition(target, "invalid-target");
-    const before = await observe(input, target);
+    const before = await observePassiveTarget(input, target);
     const evidence = await input.launchEvidence();
     requireCondition(evidence && correlatePassiveTarget(input.encoded, evidence), "launch-invalid");
     requireCondition(
       await consumePassiveTarget(input.encoded, evidence),
       "launch-consumed-or-unavailable",
     );
-    requireCondition((await observe(input, target)) === before, "identity-changed");
+    requireCondition((await observePassiveTarget(input, target)) === before, "identity-changed");
     input.router.navigate({ type: "session", sessionID: target.child.sessionId });
     const current = input.router.current();
     requireCondition(
       current.type === "session" && current.sessionID === target.child.sessionId,
       "route-mismatch",
     );
-    requireCondition((await observe(input, target)) === before, "identity-changed");
+    requireCondition((await observePassiveTarget(input, target)) === before, "identity-changed");
     const latest = input.router.current();
     requireCondition(
       latest.type === "session" && latest.sessionID === target.child.sessionId,
       "route-mismatch",
     );
-    return { status: "attached", target };
+    const result = { status: "attached" as const, target };
+    confirmedResults.set(result, JSON.stringify(result));
+    return result;
   } catch (error) {
     return { status: "rejected", reason: error instanceof Denied ? error.reason : "unavailable" };
   }

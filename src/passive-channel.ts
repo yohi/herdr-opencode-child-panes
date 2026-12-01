@@ -1,0 +1,97 @@
+import { createHash } from "node:crypto";
+import type { Plugin } from "@opencode/plugin/tui";
+import type { ChildCompletion, ChildStatus } from "./passive-existing.js";
+import { type PassiveTarget, decodePassiveTargetShape } from "./passive-target.js";
+
+export interface LaunchPulse {
+  readonly target: PassiveTarget;
+  readonly observedAt: number;
+  readonly expiresAt: number;
+}
+
+/** Non-secret live-synced JSON only; this storage is never used for exclusion. */
+export function createPassiveStorageChannel(
+  storage: Pick<Plugin.Context["storage"], "store">,
+  launchId: string,
+) {
+  if (!launchId || launchId.length > 1024) throw new Error("invalid launch ID");
+  const key = createHash("sha256").update(launchId).digest("hex");
+  function slot(name: string) {
+    const [state, update] = storage.store(`child-${key}-${name}`, {
+      initial: { value: null as unknown },
+    });
+    return {
+      async read(): Promise<unknown> {
+        try {
+          return JSON.parse(JSON.stringify(state.value));
+        } catch {
+          return undefined;
+        }
+      },
+      async write(value: unknown): Promise<void> {
+        await update((draft) => {
+          draft.value = value;
+        });
+      },
+    };
+  }
+  const launch = slot("launch");
+  const completion = slot("completion");
+  const status = slot("status");
+  function target(value: unknown): PassiveTarget {
+    const parsed = decodePassiveTargetShape(JSON.stringify(value));
+    if (!parsed || parsed.launchId !== launchId) throw new Error("invalid target");
+    return parsed;
+  }
+  return {
+    async writeLaunch(value: LaunchPulse): Promise<void> {
+      await launch.write({
+        target: target(value.target),
+        observedAt: value.observedAt,
+        expiresAt: value.expiresAt,
+      });
+    },
+    async readLaunch(): Promise<PassiveTarget | undefined> {
+      try {
+        const value = await launch.read();
+        if (!value || typeof value !== "object" || Array.isArray(value)) return;
+        const pulse = value as Record<string, unknown>;
+        if (
+          Object.keys(pulse).sort().join(",") !== "expiresAt,observedAt,target" ||
+          typeof pulse.observedAt !== "number" ||
+          !Number.isFinite(pulse.observedAt) ||
+          typeof pulse.expiresAt !== "number" ||
+          !Number.isFinite(pulse.expiresAt) ||
+          pulse.observedAt > Date.now() + 5_000 ||
+          pulse.expiresAt <= Date.now() ||
+          pulse.expiresAt > Date.now() + 5_000 ||
+          pulse.expiresAt <= pulse.observedAt ||
+          pulse.expiresAt - pulse.observedAt > 5_000
+        )
+          return;
+        return target(pulse.target);
+      } catch {
+        return;
+      }
+    },
+    async writeCompletion(value: ChildCompletion): Promise<void> {
+      await completion.write({
+        version: 1,
+        target: target(value.target),
+        completedAt: value.completedAt,
+      });
+    },
+    readCompletion: completion.read,
+    async writeStatus(value: ChildStatus | undefined): Promise<void> {
+      if (!value) return status.write(null);
+      await status.write({
+        version: 1,
+        target: target(value.target),
+        routeSessionId: value.routeSessionId,
+        observedAt: value.observedAt,
+        expiresAt: value.expiresAt,
+      });
+    },
+    readStatus: status.read,
+  };
+}

@@ -107,8 +107,15 @@ function setup() {
 
 describe("existing-only passive attachment", () => {
   it("navigates an existing child only once using the real launch consumer", async () => {
-    const { args, navigate } = setup();
-    expect((await boundary.showExistingPassiveSession(args)).status).toBe("attached");
+    const { args, navigate, target } = setup();
+    const result = await boundary.showExistingPassiveSession(args);
+    expect(result.status).toBe("attached");
+    expect(boundary.createChildCompletion(result)?.target).toEqual(target);
+    expect(boundary.createChildCompletion(structuredClone(result))).toBeUndefined();
+    const publish = vi.fn(async () => {});
+    expect(await boundary.publishChildCompletion(result, publish)).toBe(true);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(await boundary.publishChildCompletion(structuredClone(result), publish)).toBe(false);
     expect(navigate).toHaveBeenCalledOnce();
     expect((await boundary.showExistingPassiveSession(args)).status).not.toBe("attached");
     expect(navigate).toHaveBeenCalledOnce();

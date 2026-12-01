@@ -2,11 +2,18 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { createTargetGuardedHerdrClient } from "../src/guarded-herdr-client.js";
+import { describe, expect, it, vi } from "vitest";
+import { type ChildEvidence, createTargetGuardedHerdrClient } from "../src/guarded-herdr-client.js";
 import { createTypedHerdrClient } from "../src/herdr-client.js";
 import { type RootObservation, acquireGuard } from "../src/ownership-guard.js";
+import * as passive from "../src/passive-attach.js";
 import * as boundary from "../src/root-observer.js";
+
+const replayFixture = vi.hoisted(() => ({ home: "" }));
+vi.mock("node:os", async (original) => {
+  const actual = await original<typeof import("node:os")>();
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: replayFixture.home }) };
+});
 
 const now = 1_700_000_000_000;
 const target = {
@@ -71,6 +78,7 @@ it.skipIf(process.platform !== "linux")(
   "issues a target only for an active owner and confirmed split",
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "handoff-owner-"));
+    replayFixture.home = dir;
     const root: RootObservation = {
       server: { pid: 41391, version: "2.3.2", urls: ["http://127.0.0.1:3000/"] },
       route: "handoff-test-root",
@@ -89,18 +97,33 @@ it.skipIf(process.platform !== "linux")(
     if (!owner) throw new Error("owner fixture unavailable");
     const childPane = { pane_id: "child-pane", terminal_id: "ct", workspace_id: "w", tab_id: "t" };
     const rootPane = { pane_id: "root", terminal_id: "rt", workspace_id: "w", tab_id: "t" };
+    let panePresent = true;
     const client = createTypedHerdrClient({
       runner: async (_path, args) => {
+        if (args[1] === "get" && args[2] === "child-pane" && !panePresent)
+          throw Object.assign(new Error("missing"), {
+            code: 1,
+            stdout: JSON.stringify({
+              id: "fixture",
+              error: { code: "pane_not_found", message: "missing" },
+            }),
+          });
         if (args[1] === "get")
           return JSON.stringify({ result: { pane: args[2] === "root" ? rootPane : childPane } });
         if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+        if (args[1] === "run") return "";
+        if (args[1] === "close") {
+          panePresent = false;
+          return JSON.stringify({ result: { type: "ok" } });
+        }
         throw new Error("unexpected operation");
       },
     });
+    let provider: (id: string) => Promise<ChildEvidence | undefined> = async () => undefined;
     const guarded = createTargetGuardedHerdrClient({
       owner,
       client,
-      childEvidence: async () => undefined,
+      childEvidence: (id) => provider(id),
       resizeBoundary: async () => undefined,
     });
     const split = await guarded.execute({
@@ -114,6 +137,292 @@ it.skipIf(process.platform !== "linux")(
       location: { directory: "/tmp/it's $(false)", workspaceID: null },
     };
     try {
+      const registry = boundary.createRootLaunchRegistry(owner);
+      const issued = await registry.issue(split, child, "registered-generation");
+      expect(issued).toBeDefined();
+      if (!issued) throw new Error("missing issued target");
+      const stores = new Map<string, object>();
+      const storage = {
+        store<Value extends object>(key: string, options: { initial: Value }) {
+          if (!stores.has(key)) stores.set(key, structuredClone(options.initial));
+          const state = stores.get(key) as Value;
+          return [
+            state,
+            async (update: (draft: Value) => void) => {
+              update(state);
+            },
+          ] as const;
+        },
+      };
+      const channel = passive.createPassiveStorageChannel(storage, issued.launchId);
+      const childChannel = passive.createPassiveStorageChannel(storage, issued.launchId);
+      expect(await registry.publishEvidence(issued.launchId, channel.writeLaunch)).toBe(true);
+      expect(await childChannel.readLaunch()).toEqual(issued);
+      await channel.writeLaunch({
+        target: issued,
+        observedAt: Date.now() + 4000,
+        expiresAt: Date.now() + 9000,
+      });
+      expect(await childChannel.readLaunch()).toBeUndefined();
+      expect(await registry.publishEvidence(issued.launchId, channel.writeLaunch)).toBe(true);
+      expect(await registry.issue(split, child, "second-generation")).toBeUndefined();
+      expect(
+        await registry.issue({ status: "unknown", reason: "lost" }, child, "unknown"),
+      ).toBeUndefined();
+      expect(
+        await boundary.createRootLaunchRegistry(owner).issue(split, child, "other-registry"),
+      ).toBeUndefined();
+      expect(await registry.launchEvidence(issued.launchId)).toEqual(issued);
+      expect(await registry.launchEvidence("foreign-launch")).toBeUndefined();
+      const startup = await registry.startupAuthority(issued.launchId);
+      if (!startup) throw new Error("startup authority missing");
+      const startupCommand = boundary.buildPassiveTargetCommand(issued);
+      if (!startupCommand) throw new Error("startup command missing");
+      const request = {
+        kind: "run" as const,
+        paneId: issued.pane.paneId,
+        generation: owner.generation,
+        command: startupCommand,
+      };
+      expect(
+        (await guarded.executeStartup({ ...request, command: "arbitrary" }, startup)).status,
+      ).toBe("rejected");
+      expect(
+        (await guarded.executeStartup({ ...request, paneId: root.pane.paneId }, startup)).status,
+      ).toBe("rejected");
+      expect(
+        (await guarded.executeStartup({ ...request, generation: "old-generation" }, startup))
+          .status,
+      ).toBe("rejected");
+      expect(
+        (
+          await guarded.executeStartup(
+            { kind: "close", paneId: request.paneId, generation: request.generation },
+            startup,
+          )
+        ).status,
+      ).toBe("rejected");
+      expect(
+        (
+          await guarded.executeStartup(
+            {
+              kind: "resize",
+              paneId: request.paneId,
+              generation: request.generation,
+              direction: "down",
+              amount: 0.1,
+            },
+            startup,
+          )
+        ).status,
+      ).toBe("rejected");
+      expect((await guarded.executeStartup(request, {})).status).toBe("rejected");
+      expect((await guarded.execute(request)).status).toBe("rejected");
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(issued.expiresAt + 1);
+        expect((await guarded.executeStartup(request, startup)).status).toBe("rejected");
+      } finally {
+        vi.useRealTimers();
+      }
+      const attempts = await Promise.all([
+        guarded.executeStartup(request, startup),
+        guarded.executeStartup(request, startup),
+      ]);
+      expect(attempts.filter((result) => result.status === "applied")).toHaveLength(1);
+      let childTime = 20;
+      const observations = {
+        client: {
+          server: { info: async () => root.server },
+          session: {
+            get: async ({ sessionID }: { sessionID: string }) => ({
+              id: sessionID,
+              parentID: sessionID === "child" ? root.session.id : undefined,
+              time: { created: sessionID === "child" ? childTime : 10 },
+              location: { directory: child.location.directory },
+            }),
+          },
+        },
+        location: () => ({ directory: child.location.directory }),
+        paneContext: issued.pane,
+        paneClient: client,
+      };
+      let route: { type: "home" } | { type: "session"; sessionID: string } = { type: "home" };
+      const childInput = {
+        ...observations,
+        passive: passive.createPassiveManagement({ HERDR_CHILD_PANES_PASSIVE: "1" }),
+        encoded: JSON.stringify(issued),
+        launchEvidence: childChannel.readLaunch,
+        router: {
+          current: () => route,
+          navigate: (destination: { type: "session"; sessionID: string }) => {
+            route = destination;
+          },
+        },
+      };
+      const attached = await passive.showExistingPassiveSession(childInput);
+      expect(attached.status).toBe("attached");
+      expect(await boundary.consumePassiveTarget(JSON.stringify(issued), issued)).toBeUndefined();
+      const completion = passive.createChildCompletion(attached);
+      if (!completion) throw new Error("completion missing");
+      expect(await passive.publishChildCompletion(attached, childChannel.writeCompletion)).toBe(
+        true,
+      );
+      const corrupt = {
+        ...completion,
+        target: { ...completion.target, launchGeneration: "wrong" },
+      };
+      let completionReads = 0;
+      expect(
+        await registry.confirm(
+          issued.launchId,
+          async () => (++completionReads === 1 ? completion : corrupt),
+          observations,
+        ),
+      ).toBe(false);
+      expect(await registry.confirm(issued.launchId, channel.readCompletion, observations)).toBe(
+        true,
+      );
+      expect(await registry.startupAuthority(issued.launchId)).toBeUndefined();
+      childTime = 21;
+      expect(await registry.confirm(issued.launchId, channel.readCompletion, observations)).toBe(
+        false,
+      );
+      childTime = 20;
+      childPane.terminal_id = "replaced";
+      expect(await registry.confirm(issued.launchId, channel.readCompletion, observations)).toBe(
+        false,
+      );
+      childPane.terminal_id = "ct";
+      expect(await registry.publishEvidence(issued.launchId, channel.writeLaunch)).toBe(true);
+      const writeStatus = childChannel.writeStatus;
+      expect(await passive.publishChildStatus(attached, childInput, writeStatus)).toBe(true);
+      let releaseWrite: () => void = () => {};
+      let signalWrite: () => void = () => {};
+      const startedWrite = new Promise<void>((resolve) => {
+        signalWrite = resolve;
+      });
+      const heldWrite = new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      });
+      const delayedWrite = async (value: Parameters<typeof writeStatus>[0]) => {
+        if (value) {
+          signalWrite();
+          await heldWrite;
+        }
+        await writeStatus(value);
+      };
+      const pendingStatus = passive.publishChildStatus(attached, childInput, delayedWrite);
+      await startedWrite;
+      route = { type: "home" };
+      const revokedStatus = passive.publishChildStatus(attached, childInput, writeStatus);
+      releaseWrite();
+      await Promise.all([pendingStatus, revokedStatus]);
+      expect(await channel.readStatus()).toBeNull();
+      route = { type: "session", sessionID: "child" };
+      expect(await passive.publishChildStatus(attached, childInput, writeStatus)).toBe(true);
+      provider = (id) => registry.childEvidence(id, channel.readStatus, observations);
+      const firstProof = await provider(issued.pane.paneId);
+      expect(firstProof).toBeDefined();
+      expect(await provider(issued.pane.paneId)).toEqual(firstProof);
+      expect(
+        await registry.childEvidence(
+          issued.pane.paneId,
+          async () => {
+            throw new Error("unavailable");
+          },
+          observations,
+        ),
+      ).toBeUndefined();
+      const statusSlot = [...stores.entries()].find(([key]) => key.endsWith("-status"))?.[1];
+      if (!statusSlot) throw new Error("status slot missing");
+      const savedStatus = structuredClone(statusSlot);
+      Object.assign(statusSlot, { value: { invalid: true } });
+      expect(await provider(issued.pane.paneId)).toBeUndefined();
+      Object.assign(statusSlot, savedStatus);
+      const futureStatus = await channel.readStatus();
+      if (!futureStatus || typeof futureStatus !== "object") throw new Error("status missing");
+      Object.assign(statusSlot, {
+        value: { ...futureStatus, observedAt: Date.now() + 4000, expiresAt: Date.now() + 9000 },
+      });
+      expect(await provider(issued.pane.paneId)).toBeUndefined();
+      Object.assign(statusSlot, savedStatus);
+      expect(
+        (
+          await guarded.execute({
+            kind: "run",
+            paneId: issued.pane.paneId,
+            generation: owner.generation,
+            command: "fixture-only",
+          })
+        ).status,
+      ).toBe("applied");
+      childTime = 21;
+      expect(await provider(issued.pane.paneId)).toBeUndefined();
+      childTime = 20;
+      childPane.terminal_id = "replaced";
+      expect(await provider(issued.pane.paneId)).toBeUndefined();
+      childPane.terminal_id = "ct";
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(issued.expiresAt + 1);
+        expect(await provider(issued.pane.paneId)).toBeUndefined();
+        expect(await registry.publishEvidence(issued.launchId, channel.writeLaunch)).toBe(true);
+        expect(await passive.publishChildStatus(attached, childInput, writeStatus)).toBe(true);
+        expect(await provider(issued.pane.paneId)).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+      }
+      route = { type: "home" };
+      expect(await registry.publishEvidence(issued.launchId, channel.writeLaunch)).toBe(true);
+      expect(await passive.publishChildStatus(attached, childInput, writeStatus)).toBe(false);
+      expect(await provider(issued.pane.paneId)).toBeUndefined();
+      expect(
+        (
+          await guarded.execute({
+            kind: "run",
+            paneId: issued.pane.paneId,
+            generation: owner.generation,
+            command: "fixture-only",
+          })
+        ).status,
+      ).toBe("rejected");
+      route = { type: "session", sessionID: "child" };
+      expect(await registry.publishEvidence(issued.launchId, channel.writeLaunch)).toBe(true);
+      expect(await passive.publishChildStatus(attached, childInput, writeStatus)).toBe(true);
+      expect(
+        (
+          await guarded.execute({
+            kind: "close",
+            paneId: issued.pane.paneId,
+            generation: owner.generation,
+          })
+        ).status,
+      ).toBe("applied");
+      expect(await provider(issued.pane.paneId)).toBeUndefined();
+      expect(await registry.confirm("not-issued", async () => completion, observations)).toBe(
+        false,
+      );
+      expect(await registry.confirm(issued.launchId, async () => corrupt, observations)).toBe(
+        false,
+      );
+      expect(await registry.confirm(issued.launchId, async () => undefined, observations)).toBe(
+        false,
+      );
+      expect(
+        await registry.confirm(
+          issued.launchId,
+          async () => ({ ...completion, completedAt: issued.expiresAt }),
+          observations,
+        ),
+      ).toBe(false);
+      childTime = 21;
+      expect(await registry.confirm(issued.launchId, async () => completion, observations)).toBe(
+        false,
+      );
+      childTime = 20;
+      issued.child.sessionId = "tampered";
+      expect((await registry.launchEvidence(issued.launchId))?.child.sessionId).toBe("child");
       expect(
         await boundary.issuePassiveTarget(owner, structuredClone(split), child, "launch-gen"),
       ).toBeUndefined();
@@ -163,6 +472,10 @@ it.skipIf(process.platform !== "linux")(
         ),
       ).toBeUndefined();
       await owner.release();
+      expect(await registry.activeEvidence(issued.launchId)).toBeUndefined();
+      expect(await registry.confirm(issued.launchId, async () => completion, observations)).toBe(
+        false,
+      );
       expect(await boundary.issuePassiveTarget(owner, split, child, "launch-gen")).toBeUndefined();
     } finally {
       await owner.release();

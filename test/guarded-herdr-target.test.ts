@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { type ChildEvidence, createTargetGuardedHerdrClient } from "../src/guarded-herdr-client.js";
 import { type Runner, createTypedHerdrClient } from "../src/herdr-client.js";
 import { type ObserveRoot, acquireGuard } from "../src/ownership-guard.js";
+import { buildPassiveTargetCommand } from "../src/passive-target.js";
+import { createRootLaunchRegistry } from "../src/root-launch.js";
 
 const rootPane = { pane_id: "root-pane", terminal_id: "rt", workspace_id: "w", tab_id: "tab" };
 const childPane = { pane_id: "child", terminal_id: "ct", workspace_id: "w", tab_id: "tab" };
@@ -161,6 +163,53 @@ function createSecondGetGateBridgeRunner(
 describe.skipIf(process.platform !== "linux")(
   "target-aware guard with real typed Herdr response parser",
   () => {
+    it("quarantines an unknown startup and never dispatches it twice", async () => {
+      await withOwner(
+        "startup-unknown-",
+        async ({ owner }) => {
+          const runner = vi.fn<Runner>(async (_path, args) => {
+            if (args[1] === "get")
+              return JSON.stringify({
+                result: { pane: args[2] === "root-pane" ? rootPane : childPane },
+              });
+            if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+            if (args[1] === "run") throw new Error("lost reply");
+            throw new Error("unexpected command");
+          });
+          const guard = createGuard(owner, runner);
+          const split = await guard.execute(splitInput(owner));
+          const registry = createRootLaunchRegistry(owner);
+          const target = await registry.issue(
+            split,
+            {
+              sessionId: "child-session",
+              incarnation: 2,
+              location: { directory: "/work", workspaceID: null },
+            },
+            "launch-gen",
+          );
+          if (!target) throw new Error("target missing");
+          const authority = await registry.startupAuthority(target.launchId);
+          const command = buildPassiveTargetCommand(target);
+          if (!authority || !command) throw new Error("authority missing");
+          const request = {
+            kind: "run" as const,
+            paneId: "child",
+            command,
+            generation: owner.generation,
+          };
+          expect((await guard.executeStartup(request, authority)).status).toBe("unknown");
+          expect((await guard.executeStartup(request, authority)).status).toBe("rejected");
+          expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+        },
+        {
+          observe: async () => ({
+            ...observation,
+            server: { ...observation.server, urls: ["http://127.0.0.1:3000/"] },
+          }),
+        },
+      );
+    });
     it("allows only the verified root split and checks the returned child identity", async () => {
       await withOwner(
         "target-guard-",

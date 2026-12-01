@@ -1,7 +1,13 @@
 import { acquireGuard } from "./ownership-guard.js";
 import { quoteShell } from "./shell-quote.js";
 
-export { showExistingPassiveSession } from "./passive-existing.js";
+export {
+  createChildCompletion,
+  publishChildCompletion,
+  publishChildStatus,
+  showExistingPassiveSession,
+} from "./passive-existing.js";
+export { createPassiveStorageChannel } from "./passive-channel.js";
 export type { PassiveSessionInput, PassiveSessionResult } from "./passive-existing.js";
 
 const PASSIVE_MARKER = "HERDR_CHILD_PANES_PASSIVE";

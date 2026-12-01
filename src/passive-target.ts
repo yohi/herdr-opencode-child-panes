@@ -69,20 +69,25 @@ const targetSchema = z.strictObject({
 export type PassiveTarget = z.infer<typeof targetSchema>;
 type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
 
+export function decodePassiveTargetShape(input: string | undefined): PassiveTarget | undefined {
+  if (typeof input !== "string" || Buffer.byteLength(input, "utf8") > 16_384) return;
+  try {
+    const result = targetSchema.safeParse(JSON.parse(input));
+    if (!result.success) return;
+    return result.data;
+  } catch {
+    return;
+  }
+}
+
 export function decodePassiveTarget(
   input: string | undefined,
   now = Date.now(),
 ): PassiveTarget | undefined {
-  if (
-    typeof input !== "string" ||
-    Buffer.byteLength(input, "utf8") > 16_384 ||
-    !Number.isFinite(now)
-  )
-    return;
+  if (!Number.isFinite(now)) return;
   try {
-    const result = targetSchema.safeParse(JSON.parse(input));
-    if (!result.success) return;
-    const target = result.data;
+    const target = decodePassiveTargetShape(input);
+    if (!target) return;
     if (
       target.issuedAt > now + 5_000 ||
       target.expiresAt <= now ||

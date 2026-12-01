@@ -2,6 +2,11 @@ import { createAsyncQueue } from "./async-queue.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import { type MutationResult, classifyMutation } from "./mutation-result.js";
 import type { ShutdownEvidence, acquireGuard } from "./ownership-guard.js";
+import {
+  type StartupAuthority,
+  checkStartupAuthority,
+  consumeStartupAuthority,
+} from "./root-launch.js";
 
 type Operation = "split" | "run" | "resize" | "close";
 
@@ -131,7 +136,10 @@ export function createTargetGuardedHerdrClient(deps: {
       return;
     return structuredClone(proof);
   }
-  async function targetMatches(paneId: string, proof?: ChildEvidence): Promise<boolean> {
+  async function targetMatches(
+    paneId: string,
+    proof?: Pick<ChildEvidence, "terminalId" | "workspaceId" | "tabId">,
+  ): Promise<boolean> {
     const target = await deps.client.getPane(paneId);
     const expected = proof ?? (paneId === root.paneId ? root : undefined);
     return (
@@ -171,6 +179,12 @@ export function createTargetGuardedHerdrClient(deps: {
     return true;
   }
   return {
+    executeStartup(
+      input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
+      authority: StartupAuthority,
+    ): Promise<MutationResult<TypedMutationEvidence>> {
+      return this.execute(input, authority);
+    },
     shutdown(provideEvidence?: () => Promise<ShutdownEvidence | undefined>) {
       if (!shutdownPromise) {
         stopping = true;
@@ -184,6 +198,7 @@ export function createTargetGuardedHerdrClient(deps: {
     },
     execute(
       input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
+      authority?: StartupAuthority,
     ): Promise<MutationResult<TypedMutationEvidence>> {
       // The caller keeps ownership of the object it passed; capture it
       // synchronously so a later mutation cannot change the matched target or
@@ -200,10 +215,14 @@ export function createTargetGuardedHerdrClient(deps: {
             (captured.kind === "run" || captured.kind === "close")
           )
             return { status: "rejected", reason: "unverified-target" };
-          const proof = captured.paneId === root.paneId ? undefined : await child(captured.paneId);
+          const startup = authority && checkStartupAuthority(deps.owner, authority, captured);
+          if (authority && !startup) return { status: "rejected", reason: "startup-invalid" };
+          const proof =
+            authority || captured.paneId === root.paneId ? undefined : await child(captured.paneId);
+          const paneProof = startup?.pane ?? proof;
           if (
-            (captured.paneId !== root.paneId && !proof) ||
-            !(await targetMatches(captured.paneId, proof)) ||
+            (captured.paneId !== root.paneId && !paneProof) ||
+            !(await targetMatches(captured.paneId, paneProof)) ||
             (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
             !(await deps.owner.validate(captured.generation))
           )
@@ -216,7 +235,7 @@ export function createTargetGuardedHerdrClient(deps: {
             if (
               !(await deps.owner.validate(captured.generation)) ||
               (proof && JSON.stringify(fresh) !== JSON.stringify(proof)) ||
-              !(await targetMatches(captured.paneId, proof)) ||
+              !(await targetMatches(captured.paneId, paneProof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
               !(await deps.owner.validate(captured.generation)) ||
               stopping ||
@@ -227,6 +246,8 @@ export function createTargetGuardedHerdrClient(deps: {
               (proof && proof.expiresAt <= Date.now())
             )
               return { status: "rejected", reason: "precondition-lost" };
+            if (authority && !consumeStartupAuthority(deps.owner, authority, captured))
+              return { status: "rejected", reason: "startup-consumed" };
             const result = await deps.client.mutate(captured, async (evidence) => {
               if (captured.kind === "split") {
                 if (
@@ -245,12 +266,12 @@ export function createTargetGuardedHerdrClient(deps: {
               }
               if (captured.kind === "close")
                 return (await deps.client.getPane(captured.paneId)).status === "absent";
-              return targetMatches(captured.paneId, proof);
+              return targetMatches(captured.paneId, paneProof);
             });
             if (
               !(await deps.owner.validate(captured.generation)) ||
               ((captured.kind !== "close" || result.status !== "applied") &&
-                !(await targetMatches(captured.paneId, proof))) ||
+                !(await targetMatches(captured.paneId, paneProof))) ||
               (captured.kind === "close" &&
                 result.status === "applied" &&
                 (await deps.client.getPane(captured.paneId)).status !== "absent") ||
