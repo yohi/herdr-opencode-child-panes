@@ -6,6 +6,16 @@ import { type ChildEvidence, createTargetGuardedHerdrClient } from "../src/guard
 import { type Runner, createTypedHerdrClient } from "../src/herdr-client.js";
 import { type ObserveRoot, acquireGuard } from "../src/ownership-guard.js";
 import { buildPassiveTargetCommand } from "../src/passive-target.js";
+import { fixtureAuth } from "../test-support/auth-fixture.js";
+
+vi.mock("../src/auth-catalog.js", async (original) => {
+  const actual = await original<typeof import("../src/auth-catalog.js")>();
+  const { fixturePolicy } = await import("../test-support/auth-fixture.js");
+  return {
+    ...actual,
+    lookupAuthPolicy: (id: unknown) => fixturePolicy(id) ?? actual.lookupAuthPolicy(id),
+  };
+});
 import { createRootLaunchRegistry } from "../src/root-launch.js";
 
 const rootPane = { pane_id: "root-pane", terminal_id: "rt", workspace_id: "w", tab_id: "tab" };
@@ -177,7 +187,7 @@ describe.skipIf(process.platform !== "linux")(
             throw new Error("unexpected command");
           });
           const guard = createGuard(owner, runner);
-          const split = await guard.execute(splitInput(owner));
+          const split = await guard.executeAttachSplit(splitInput(owner), fixtureAuth(owner));
           const registry = createRootLaunchRegistry(owner);
           const target = await registry.issue(
             split,
@@ -198,8 +208,14 @@ describe.skipIf(process.platform !== "linux")(
             command,
             generation: owner.generation,
           };
-          expect((await guard.executeStartup(request, authority)).status).toBe("unknown");
           expect((await guard.executeStartup(request, authority)).status).toBe("rejected");
+          expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(0);
+          expect((await guard.executeStartup(request, authority, fixtureAuth(owner))).status).toBe(
+            "unknown",
+          );
+          expect((await guard.executeStartup(request, authority, fixtureAuth(owner))).status).toBe(
+            "rejected",
+          );
           expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
         },
         {

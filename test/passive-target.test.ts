@@ -8,6 +8,16 @@ import { createTypedHerdrClient } from "../src/herdr-client.js";
 import { type RootObservation, acquireGuard } from "../src/ownership-guard.js";
 import * as passive from "../src/passive-attach.js";
 import * as boundary from "../src/root-observer.js";
+import { fixtureAuth } from "../test-support/auth-fixture.js";
+
+vi.mock("../src/auth-catalog.js", async (original) => {
+  const actual = await original<typeof import("../src/auth-catalog.js")>();
+  const { fixturePolicy } = await import("../test-support/auth-fixture.js");
+  return {
+    ...actual,
+    lookupAuthPolicy: (id: unknown) => fixturePolicy(id) ?? actual.lookupAuthPolicy(id),
+  };
+});
 
 const replayFixture = vi.hoisted(() => ({ home: "" }));
 vi.mock("node:os", async (original) => {
@@ -98,6 +108,7 @@ it.skipIf(process.platform !== "linux")(
     const childPane = { pane_id: "child-pane", terminal_id: "ct", workspace_id: "w", tab_id: "t" };
     const rootPane = { pane_id: "root", terminal_id: "rt", workspace_id: "w", tab_id: "t" };
     let panePresent = true;
+    let splitCalls = 0;
     const client = createTypedHerdrClient({
       runner: async (_path, args) => {
         if (args[1] === "get" && args[2] === "child-pane" && !panePresent)
@@ -110,7 +121,10 @@ it.skipIf(process.platform !== "linux")(
           });
         if (args[1] === "get")
           return JSON.stringify({ result: { pane: args[2] === "root" ? rootPane : childPane } });
-        if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+        if (args[1] === "split") {
+          splitCalls++;
+          return JSON.stringify({ result: { pane: childPane } });
+        }
         if (args[1] === "run") return "";
         if (args[1] === "close") {
           panePresent = false;
@@ -126,11 +140,18 @@ it.skipIf(process.platform !== "linux")(
       childEvidence: (id) => provider(id),
       resizeBoundary: async () => undefined,
     });
-    const split = await guarded.execute({
+    const auth = fixtureAuth(owner);
+    const splitRequest = {
       kind: "split",
       paneId: "root",
       generation: owner.generation,
-    });
+    } as const;
+    expect(
+      (await guarded.executeAttachSplit(splitRequest, { ...auth, profile: "socket-password" }))
+        .status,
+    ).toBe("rejected");
+    expect(splitCalls).toBe(0);
+    const split = await guarded.executeAttachSplit(splitRequest, auth);
     const child = {
       sessionId: "child",
       incarnation: 20,
@@ -184,14 +205,53 @@ it.skipIf(process.platform !== "linux")(
         generation: owner.generation,
         command: startupCommand,
       };
+      expect((await guarded.executeStartup(request, startup)).status).toBe("rejected");
       expect(
-        (await guarded.executeStartup({ ...request, command: "arbitrary" }, startup)).status,
+        (await guarded.executeStartup(request, startup, { ...auth, profile: "socket-password" }))
+          .status,
       ).toBe("rejected");
       expect(
-        (await guarded.executeStartup({ ...request, paneId: root.pane.paneId }, startup)).status,
+        (await guarded.executeStartup(request, startup, { ...auth, profile: "fixture-other" }))
+          .status,
+      ).toBe("rejected");
+      const wrongServer = {
+        ...auth,
+        async observe() {
+          const value = await auth.observe();
+          return value && { ...value, server: { ...value.server, pid: value.server.pid + 1 } };
+        },
+      };
+      expect((await guarded.executeStartup(request, startup, wrongServer)).status).toBe("rejected");
+      expect(
+        (
+          await guarded.executeStartup(
+            { ...request, command: `${startupCommand} OPENCODE_PASSWORD=dummy` },
+            startup,
+            auth,
+          )
+        ).status,
+      ).toBe("rejected");
+      let authReads = 0;
+      const expiringAuth = {
+        ...auth,
+        async observe() {
+          const value = await auth.observe();
+          authReads++;
+          return value && authReads === 1 ? value : undefined;
+        },
+      };
+      expect((await guarded.executeStartup(request, startup, expiringAuth)).status).toBe(
+        "rejected",
+      );
+      expect(
+        (await guarded.executeStartup({ ...request, command: "arbitrary" }, startup, auth)).status,
       ).toBe("rejected");
       expect(
-        (await guarded.executeStartup({ ...request, generation: "old-generation" }, startup))
+        (await guarded.executeStartup({ ...request, paneId: root.pane.paneId }, startup, auth))
+          .status,
+      ).toBe("rejected");
+      expect(
+        (await guarded.executeStartup({ ...request, generation: "old-generation" }, startup, auth))
           .status,
       ).toBe("rejected");
       expect(
@@ -199,6 +259,7 @@ it.skipIf(process.platform !== "linux")(
           await guarded.executeStartup(
             { kind: "close", paneId: request.paneId, generation: request.generation },
             startup,
+            auth,
           )
         ).status,
       ).toBe("rejected");
@@ -213,21 +274,22 @@ it.skipIf(process.platform !== "linux")(
               amount: 0.1,
             },
             startup,
+            auth,
           )
         ).status,
       ).toBe("rejected");
-      expect((await guarded.executeStartup(request, {})).status).toBe("rejected");
+      expect((await guarded.executeStartup(request, {}, auth)).status).toBe("rejected");
       expect((await guarded.execute(request)).status).toBe("rejected");
       vi.useFakeTimers();
       try {
         vi.setSystemTime(issued.expiresAt + 1);
-        expect((await guarded.executeStartup(request, startup)).status).toBe("rejected");
+        expect((await guarded.executeStartup(request, startup, auth)).status).toBe("rejected");
       } finally {
         vi.useRealTimers();
       }
       const attempts = await Promise.all([
-        guarded.executeStartup(request, startup),
-        guarded.executeStartup(request, startup),
+        guarded.executeStartup(request, startup, auth),
+        guarded.executeStartup(request, startup, auth),
       ]);
       expect(attempts.filter((result) => result.status === "applied")).toHaveLength(1);
       let childTime = 20;

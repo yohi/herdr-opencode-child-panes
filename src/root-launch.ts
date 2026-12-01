@@ -1,4 +1,4 @@
-import { isVerifiedGuardedSplit } from "./guarded-herdr-client.js";
+import { guardedSplitAuthProfile, isVerifiedGuardedSplit } from "./guarded-herdr-client.js";
 import type { ChildEvidence } from "./guarded-herdr-client.js";
 import type { TypedMutationEvidence } from "./herdr-client.js";
 import type { MutationResult } from "./mutation-result.js";
@@ -27,7 +27,7 @@ type StartupRequest = {
 export type StartupAuthority = object;
 const startupAuthorities = new WeakMap<
   object,
-  { owner: Owner; target: PassiveTarget; command: string; consumed: boolean }
+  { owner: Owner; target: PassiveTarget; command: string; authProfile: string; consumed: boolean }
 >();
 const claimedSplits = new WeakMap<object, WeakSet<object>>();
 
@@ -36,12 +36,14 @@ export function checkStartupAuthority(
   owner: Owner,
   authority: StartupAuthority,
   request: StartupRequest,
+  authProfile: string | undefined,
 ): PassiveTarget | undefined {
   const record = startupAuthorities.get(authority);
   if (
     !record ||
     record.consumed ||
     record.owner !== owner ||
+    record.authProfile !== authProfile ||
     request.kind !== "run" ||
     request.generation !== owner.generation ||
     request.generation !== record.target.ownerGeneration ||
@@ -57,8 +59,9 @@ export function consumeStartupAuthority(
   owner: Owner,
   authority: StartupAuthority,
   request: StartupRequest,
+  authProfile: string | undefined,
 ): boolean {
-  if (!checkStartupAuthority(owner, authority, request)) return false;
+  if (!checkStartupAuthority(owner, authority, request, authProfile)) return false;
   const record = startupAuthorities.get(authority);
   if (!record || record.consumed) return false;
   record.consumed = true;
@@ -70,6 +73,7 @@ export function createRootLaunchRegistry(owner: Owner) {
   const records = new Map<string, PassiveTarget>();
   const confirmed = new Set<string>();
   const authorities = new Map<string, StartupAuthority>();
+  const profiles = new Map<string, string>();
   async function launchEvidence(launchId: string): Promise<PassiveTarget | undefined> {
     try {
       const record = records.get(launchId);
@@ -106,6 +110,8 @@ export function createRootLaunchRegistry(owner: Owner) {
       const target = await issuePassiveTarget(owner, split, child, launchGeneration);
       if (!target || records.has(target.launchId) || !(await owner.validate())) return;
       records.set(target.launchId, structuredClone(target));
+      const profile = guardedSplitAuthProfile(owner, split);
+      if (profile) profiles.set(target.launchId, profile);
       return structuredClone(target);
     },
     launchEvidence,
@@ -199,12 +205,14 @@ export function createRootLaunchRegistry(owner: Owner) {
     async startupAuthority(launchId: string): Promise<StartupAuthority | undefined> {
       const target = await launchEvidence(launchId);
       if (!target || confirmed.has(launchId)) return;
+      const authProfile = profiles.get(launchId);
+      if (!authProfile) return;
       const existing = authorities.get(launchId);
       if (existing) return startupAuthorities.get(existing)?.consumed ? undefined : existing;
       const command = buildPassiveTargetCommand(target);
       if (!command) return;
       const capability = Object.freeze({});
-      startupAuthorities.set(capability, { owner, target, command, consumed: false });
+      startupAuthorities.set(capability, { owner, target, command, authProfile, consumed: false });
       authorities.set(launchId, capability);
       return capability;
     },
