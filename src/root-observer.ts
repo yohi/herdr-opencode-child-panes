@@ -3,6 +3,7 @@ import type { RootObservation } from "./ownership-guard.js";
 import type { PaneInfo } from "./types.js";
 
 export { buildPassiveTuiCommand, createPassiveManagement } from "./passive-attach.js";
+export { decodePassiveTarget } from "./passive-target.js";
 
 type Route = ReturnType<Plugin.Context["ui"]["router"]["current"]>;
 type Server = Pick<
