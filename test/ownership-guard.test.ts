@@ -104,4 +104,45 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
       await acquireGuard({ directory: dir, observe: async () => ({ ...root, route: "other" }) }),
     ).toBeUndefined();
   });
+
+  it("does not authorize a stale generation or a validation racing release", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    let resolve!: (value: typeof root) => void;
+    let delayed = false;
+    const guard = await acquireGuard({
+      directory: dir,
+      observe: async () =>
+        delayed
+          ? new Promise<typeof root>((r) => {
+              resolve = r;
+            })
+          : root,
+    });
+    expect(guard).toBeDefined();
+    if (!guard) throw new Error("missing owner");
+    expect(await guard.validate("obsolete")).toBe(false);
+    delayed = true;
+    const check = guard.validate(guard.generation);
+    await guard.release();
+    resolve(root);
+    expect(await check).toBe(false);
+  });
+
+  it.each([
+    ["server restart", { ...root, server: { ...root.server, pid: 4567 } }],
+    ["root route switch", { ...root, route: "elsewhere" }],
+    ["pane replacement", { ...root, pane: { ...root.pane, paneId: "other" } }],
+  ])("revokes generation on %s", async (_name, changed) => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    let current = root;
+    const guard = await acquireGuard({ directory: dir, observe: async () => current });
+    if (!guard) throw new Error("missing owner");
+    current = changed;
+    expect(await guard.validate(guard.generation)).toBe(false);
+    current = root;
+    expect(await guard.validate(guard.generation)).toBe(false);
+    await guard.release();
+  });
 });

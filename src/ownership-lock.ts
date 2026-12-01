@@ -50,13 +50,9 @@ export async function acquireOwnershipLock(
   }
   const digest = createHash("sha256")
     .update(
-      JSON.stringify([
-        process.getuid(),
-        key.server.pid,
-        key.server.version,
-        url.href,
-        key.rootSessionId,
-      ]),
+      // PID is scoped to this host. Omitting endpoint aliases makes
+      // uncertain equivalence deny a second owner instead of permitting one.
+      JSON.stringify([process.getuid(), key.server.pid, key.rootSessionId]),
     )
     .digest("hex");
   const socket = createServer((connection) => connection.destroy());

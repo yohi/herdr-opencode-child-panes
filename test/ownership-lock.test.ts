@@ -23,6 +23,12 @@ describe.skipIf(process.platform !== "linux")("Linux abstract ownership lock", (
     expect(first.isHeld()).toBe(true);
     leases.push(first);
     expect(await acquireOwnershipLock(key)).toBeUndefined();
+    expect(
+      await acquireOwnershipLock({
+        ...key,
+        server: { ...server, canonicalUrl: "http://localhost:4096" },
+      }),
+    ).toBeUndefined();
     const other = await acquireOwnershipLock({ server, rootSessionId: "ses_other_test" });
     expect(other).toBeDefined();
     if (!other) throw new Error("other lock unavailable");

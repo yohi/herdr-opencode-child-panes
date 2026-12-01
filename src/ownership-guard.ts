@@ -128,7 +128,8 @@ export async function acquireGuard(options: {
     await lock.release();
     return;
   }
-  async function validate(): Promise<boolean> {
+  async function validate(requestGeneration: string = generation.id): Promise<boolean> {
+    if (requestGeneration !== generation.id) return false;
     if (released || !ownedLock.isHeld() || !generation.isCurrent(generation.id)) {
       generation.revoke();
       return false;
@@ -147,7 +148,7 @@ export async function acquireGuard(options: {
           if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
         }
       }
-      return true;
+      return !released && ownedLock.isHeld() && generation.isCurrent(requestGeneration);
     } catch {
       generation.revoke();
       return false;
