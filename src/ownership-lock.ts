@@ -20,6 +20,41 @@ export interface OwnershipLock {
   release(): Promise<void>;
 }
 
+async function acquireSocketLock(digest: string): Promise<OwnershipLock | undefined> {
+  const socket = createServer((connection) => connection.destroy());
+  const bound = await new Promise<boolean>((resolve) => {
+    socket.once("error", () => resolve(false));
+    socket.listen(`\0herdr-opencode-${digest}`, () => resolve(true));
+  });
+  if (!bound) return undefined;
+  let releasePromise: Promise<void> | undefined;
+  return {
+    isHeld(): boolean {
+      return releasePromise === undefined && socket.listening;
+    },
+    release(): Promise<void> {
+      releasePromise ??= new Promise<void>((resolve) => socket.close(() => resolve()));
+      return releasePromise;
+    },
+  };
+}
+
+/** markerPath must be based on the canonical recovery directory. */
+export async function acquireRecoveryScopeLock(
+  markerPath: string,
+): Promise<OwnershipLock | undefined> {
+  if (
+    process.platform !== "linux" ||
+    typeof process.getuid !== "function" ||
+    !markerPath.startsWith("/")
+  )
+    return;
+  const digest = createHash("sha256")
+    .update(JSON.stringify(["recovery", process.getuid(), markerPath]))
+    .digest("hex");
+  return acquireSocketLock(digest);
+}
+
 export async function acquireOwnershipLock(
   key: OwnershipLockKey,
 ): Promise<OwnershipLock | undefined> {
@@ -55,20 +90,5 @@ export async function acquireOwnershipLock(
       JSON.stringify([process.getuid(), key.server.pid, key.rootSessionId]),
     )
     .digest("hex");
-  const socket = createServer((connection) => connection.destroy());
-  const bound = await new Promise<boolean>((resolve) => {
-    socket.once("error", () => resolve(false));
-    socket.listen(`\0herdr-opencode-${digest}`, () => resolve(true));
-  });
-  if (!bound) return undefined;
-  let releasePromise: Promise<void> | undefined;
-  return {
-    isHeld(): boolean {
-      return releasePromise === undefined && socket.listening;
-    },
-    release(): Promise<void> {
-      releasePromise ??= new Promise<void>((resolve) => socket.close(() => resolve()));
-      return releasePromise;
-    },
-  };
+  return acquireSocketLock(digest);
 }

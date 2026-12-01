@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readFile } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, realpath, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createOwnerGeneration } from "./owner-generation.js";
-import { acquireOwnershipLock } from "./ownership-lock.js";
+import { acquireOwnershipLock, acquireRecoveryScopeLock } from "./ownership-lock.js";
 
 export interface RootObservation {
   readonly server: {
@@ -29,6 +29,19 @@ export interface RootObservation {
 
 /** Observation must come from the public server/session/router and Herdr APIs, not a cache. */
 export type ObserveRoot = () => Promise<RootObservation | undefined>;
+
+/** Must be obtained from authoritative Herdr inventory and operation reconciliation. */
+export interface ShutdownEvidence {
+  readonly source: "authoritative-herdr";
+  readonly ownerGeneration: string;
+  readonly serverPid: number;
+  readonly rootSessionId: string;
+  readonly rootIncarnation: number;
+  readonly inventoryComplete: true;
+  readonly outcomesReconciled: true;
+  readonly remainingPanes: readonly string[];
+  readonly unresolvedOperations: readonly string[];
+}
 
 function identity(value: RootObservation | undefined): string | undefined {
   if (!value || value.passive || value.session.parent !== null || value.route !== value.session.id)
@@ -89,24 +102,7 @@ export async function acquireGuard(options: {
   }
   const expected = identity(observation);
   if (!observation || !expected) return;
-  const lock = await acquireOwnershipLock({
-    server: {
-      pid: observation.server.pid,
-      version: observation.server.version,
-      canonicalUrl: observation.server.urls[0] ?? "",
-    },
-    rootSessionId: observation.session.id,
-  });
-  if (!lock) return;
-  const ownedLock = lock;
-  const generation = createOwnerGeneration();
-  let inFlight = false;
-  let dirty = false;
-  let released = false;
-  const digest = createHash("sha256")
-    .update(JSON.stringify([process.getuid(), observation.session.id]))
-    .digest("hex");
-  const markerPath = join(options.directory, `${digest}.json`);
+  let directory: string;
   try {
     await mkdir(options.directory, { recursive: true, mode: 0o700 });
     const stat = await lstat(options.directory);
@@ -116,21 +112,63 @@ export async function acquireGuard(options: {
       stat.uid !== process.getuid() ||
       (stat.mode & 0o077) !== 0
     )
-      throw new Error("unsafe directory");
-    try {
-      await lstat(markerPath);
-      throw new Error("unresolved marker");
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      return;
+    directory = await realpath(options.directory);
+  } catch {
+    return;
+  }
+  const digest = createHash("sha256")
+    .update(JSON.stringify([process.getuid(), observation.session.id]))
+    .digest("hex");
+  const markerPath = join(directory, `${digest}.json`);
+  const recoveryLock = await acquireRecoveryScopeLock(markerPath);
+  if (!recoveryLock) return;
+  const heldRecoveryLock = recoveryLock;
+  const lock = await acquireOwnershipLock({
+    server: {
+      pid: observation.server.pid,
+      version: observation.server.version,
+      canonicalUrl: observation.server.urls[0] ?? "",
+    },
+    rootSessionId: observation.session.id,
+  });
+  if (!lock) {
+    await recoveryLock.release();
+    return;
+  }
+  const ownedLock = lock;
+  const generation = createOwnerGeneration();
+  let inFlight = false;
+  let queued = 0;
+  let dirty = false;
+  let released = false;
+  let closing = false;
+  let quarantined = false;
+  let shuttingDown = false;
+  let unsafeRelease = false;
+  try {
+    for (const path of [markerPath, `${markerPath}.clearing`]) {
+      try {
+        await lstat(path);
+        throw new Error("unresolved marker");
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      }
     }
     if (identity(await options.observe()) !== expected) throw new Error("identity changed");
   } catch {
     await lock.release();
+    await recoveryLock.release();
     return;
   }
   async function validate(requestGeneration: string = generation.id): Promise<boolean> {
     if (requestGeneration !== generation.id) return false;
-    if (released || !ownedLock.isHeld() || !generation.isCurrent(generation.id)) {
+    if (
+      released ||
+      !ownedLock.isHeld() ||
+      !heldRecoveryLock.isHeld() ||
+      !generation.isCurrent(generation.id)
+    ) {
       generation.revoke();
       return false;
     }
@@ -148,7 +186,12 @@ export async function acquireGuard(options: {
           if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
         }
       }
-      return !released && ownedLock.isHeld() && generation.isCurrent(requestGeneration);
+      return (
+        !released &&
+        ownedLock.isHeld() &&
+        heldRecoveryLock.isHeld() &&
+        generation.isCurrent(requestGeneration)
+      );
     } catch {
       generation.revoke();
       return false;
@@ -159,10 +202,24 @@ export async function acquireGuard(options: {
     generation: generation.id,
     binding: structuredClone(observation),
     validate,
+    isAccepting(): boolean {
+      return !closing && !released;
+    },
+    reserveRequest(): boolean {
+      if (closing || released) return false;
+      queued++;
+      return true;
+    },
+    finishRequest(): void {
+      queued--;
+    },
+    stopAccepting(): void {
+      closing = true;
+    },
     async begin(): Promise<boolean> {
-      if (inFlight) return false;
+      if (inFlight || closing) return false;
       inFlight = true;
-      if (!(await validate())) {
+      if (!(await validate()) || closing) {
         inFlight = false;
         return false;
       }
@@ -175,13 +232,17 @@ export async function acquireGuard(options: {
         } finally {
           await file.close();
         }
-        const dir = await open(options.directory, "r");
+        const dir = await open(directory, "r");
         try {
           await dir.sync();
         } finally {
           await dir.close();
         }
         dirty = true;
+        if (closing) {
+          inFlight = false;
+          return false;
+        }
         return true;
       } catch {
         inFlight = false;
@@ -194,14 +255,80 @@ export async function acquireGuard(options: {
     },
     finishUnknown(): void {
       inFlight = false;
+      quarantined = true;
       generation.revoke();
     },
+    async shutdown(
+      provideEvidence?: () => Promise<ShutdownEvidence | undefined>,
+    ): Promise<"released" | "retained" | "pending"> {
+      closing = true;
+      if (inFlight || queued || shuttingDown || unsafeRelease) return "pending";
+      shuttingDown = true;
+      try {
+        if (dirty && !quarantined && (await validate()) && provideEvidence) {
+          const evidence = await provideEvidence();
+          if (
+            evidence?.source === "authoritative-herdr" &&
+            evidence.ownerGeneration === generation.id &&
+            evidence.serverPid === observation.server.pid &&
+            evidence.rootSessionId === observation.session.id &&
+            evidence.rootIncarnation === observation.session.created &&
+            evidence.inventoryComplete === true &&
+            evidence.outcomesReconciled === true &&
+            Array.isArray(evidence.remainingPanes) &&
+            evidence.remainingPanes.length === 0 &&
+            Array.isArray(evidence.unresolvedOperations) &&
+            evidence.unresolvedOperations.length === 0 &&
+            !quarantined &&
+            (await validate())
+          ) {
+            // Keep a discoverable quarantine name until the final validated unlink.
+            const clearing = `${markerPath}.clearing`;
+            await link(markerPath, clearing);
+            await unlink(markerPath);
+            const dir = await open(directory, "r");
+            try {
+              await dir.sync();
+              if (
+                quarantined ||
+                !ownedLock.isHeld() ||
+                !heldRecoveryLock.isHeld() ||
+                identity(await options.observe()) !== expected ||
+                !ownedLock.isHeld() ||
+                !heldRecoveryLock.isHeld()
+              ) {
+                generation.revoke();
+              } else {
+                await unlink(clearing);
+                unsafeRelease = true;
+                await dir.sync();
+                unsafeRelease = false;
+                dirty = false;
+              }
+            } finally {
+              await dir.close();
+            }
+          }
+        }
+      } catch {
+        // Never remove or retry an ambiguous marker; keep lock if unlink durability is unknown.
+      } finally {
+        shuttingDown = false;
+      }
+      if (unsafeRelease || inFlight) return "pending";
+      released = true;
+      generation.revoke();
+      await lock.release();
+      await recoveryLock.release();
+      return dirty ? "retained" : "released";
+    },
     async release(): Promise<boolean> {
-      if (inFlight) return false;
+      if (inFlight || queued || shuttingDown || unsafeRelease) return false;
       if (!released) {
         released = true;
         generation.revoke();
         await lock.release();
+        await recoveryLock.release();
       }
       return true;
     },

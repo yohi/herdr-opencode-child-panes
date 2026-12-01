@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { acquireGuard } from "../src/ownership-guard.js";
+import { acquireOwnershipLock } from "../src/ownership-lock.js";
 
 const root = {
   server: { pid: 1234, version: "2.3.2", urls: ["http://127.0.0.1:9999"] },
@@ -77,6 +78,139 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     expect(await guard.begin()).toBe(false);
     await guard.release();
     expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+  });
+  it("removes its marker and releases only with matching independent empty-state evidence", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    if (!guard) throw new Error("missing owner");
+    expect(await guard.begin()).toBe(true);
+    guard.finishKnown();
+    expect(
+      await guard.shutdown(async () => ({
+        ownerGeneration: guard.generation,
+        serverPid: root.server.pid,
+        rootSessionId: root.session.id,
+        rootIncarnation: root.session.created,
+        source: "authoritative-herdr",
+        inventoryComplete: true,
+        outcomesReconciled: true,
+        remainingPanes: [],
+        unresolvedOperations: [],
+      })),
+    ).toBe("released");
+    const successor = await acquireGuard({ directory: dir, observe: async () => root });
+    expect(successor).toBeDefined();
+    if (successor) await successor.release();
+  });
+  it("preserves a marker when empty-state evidence is absent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    if (!guard) throw new Error("missing owner");
+    expect(await guard.begin()).toBe(true);
+    guard.finishKnown();
+    expect(await guard.shutdown()).toBe("retained");
+    expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+  });
+  it("releases the recovery lock when ownership lock acquisition fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    const lock = await acquireOwnershipLock({
+      server: {
+        pid: root.server.pid,
+        version: root.server.version,
+        canonicalUrl: root.server.urls[0],
+      },
+      rootSessionId: root.session.id,
+    });
+    if (!lock) throw new Error("missing lock");
+    try {
+      expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+    } finally {
+      await lock.release();
+    }
+    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    expect(guard).toBeDefined();
+    await guard?.release();
+  });
+  it.each(["pane", "unresolved", "foreign", "unknown"] as const)(
+    "retains the marker when shutdown sees %s",
+    async (condition) => {
+      const dir = await mkdtemp(join(tmpdir(), "guard-"));
+      dirs.push(dir);
+      const guard = await acquireGuard({ directory: dir, observe: async () => root });
+      if (!guard) throw new Error("missing owner");
+      expect(await guard.begin()).toBe(true);
+      if (condition === "unknown") guard.finishUnknown();
+      else guard.finishKnown();
+      if (condition === "foreign")
+        await writeFile(
+          guard.markerPath,
+          JSON.stringify({ version: 1, generation: "other-owner" }),
+        );
+      expect(
+        await guard.shutdown(async () => ({
+          source: "authoritative-herdr",
+          ownerGeneration: guard.generation,
+          serverPid: root.server.pid,
+          rootSessionId: root.session.id,
+          rootIncarnation: root.session.created,
+          inventoryComplete: true,
+          outcomesReconciled: true,
+          remainingPanes: condition === "pane" ? ["pane"] : [],
+          unresolvedOperations: condition === "unresolved" ? ["operation"] : [],
+        })),
+      ).toBe("retained");
+      expect(await readFile(guard.markerPath, "utf8")).toBeTruthy();
+      expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+    },
+  );
+  it("retains both markers if the clearing path is occupied", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    if (!guard) throw new Error("missing owner");
+    expect(await guard.begin()).toBe(true);
+    guard.finishKnown();
+    await writeFile(`${guard.markerPath}.clearing`, "foreign");
+    expect(
+      await guard.shutdown(async () => ({
+        source: "authoritative-herdr",
+        ownerGeneration: guard.generation,
+        serverPid: root.server.pid,
+        rootSessionId: root.session.id,
+        rootIncarnation: root.session.created,
+        inventoryComplete: true,
+        outcomesReconciled: true,
+        remainingPanes: [],
+        unresolvedOperations: [],
+      })),
+    ).toBe("retained");
+    expect(await readFile(`${guard.markerPath}.clearing`, "utf8")).toBe("foreign");
+    expect(await readFile(guard.markerPath, "utf8")).toBeTruthy();
+  });
+  it("rejects a begin whose identity validation overlaps shutdown", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    let resolve!: (value: typeof root) => void;
+    let delayed = false;
+    const guard = await acquireGuard({
+      directory: dir,
+      observe: async () =>
+        delayed
+          ? new Promise<typeof root>((r) => {
+              resolve = r;
+            })
+          : root,
+    });
+    if (!guard) throw new Error("missing owner");
+    delayed = true;
+    const begin = guard.begin();
+    guard.stopAccepting();
+    resolve(root);
+    expect(await begin).toBe(false);
+    expect(await guard.shutdown()).toBe("released");
   });
 
   it("rejects corrupt markers, non-root and passive clients", async () => {

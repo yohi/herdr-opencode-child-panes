@@ -484,5 +484,216 @@ describe.skipIf(process.platform !== "linux")(
         await rm(dir, { recursive: true, force: true });
       }
     });
+    it("stops new and queued operations while shutdown waits for an in-flight result", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "target-shutdown-"));
+      const owner = await acquireGuard({ directory: dir, observe: async () => observation });
+      if (!owner) throw new Error("missing owner");
+      let fail!: (error: Error) => void;
+      let dispatched!: () => void;
+      const started = new Promise<void>((resolve) => {
+        dispatched = resolve;
+      });
+      const runner = vi.fn<Runner>(async (_path, args) => {
+        if (args[1] === "get") return JSON.stringify({ result: { pane: rootPane } });
+        if (args[1] === "split") {
+          dispatched();
+          return new Promise<string>((_resolve, reject) => {
+            fail = reject;
+          });
+        }
+        throw new Error("unexpected");
+      });
+      const guard = createTargetGuardedHerdrClient({
+        owner,
+        client: createTypedHerdrClient({ runner }),
+        childEvidence: async () => undefined,
+        resizeBoundary: async () => undefined,
+      });
+      const input = { kind: "split" as const, paneId: "root-pane", generation: owner.generation };
+      try {
+        const first = guard.execute(input);
+        await started;
+        const queued = guard.execute(input);
+        const shutdown = guard.shutdown();
+        expect((await guard.execute(input)).status).toBe("rejected");
+        fail(new Error("lost"));
+        expect((await first).status).toBe("unknown");
+        expect((await queued).status).toBe("rejected");
+        expect(await shutdown).toBe("retained");
+        expect(
+          await acquireGuard({ directory: dir, observe: async () => observation }),
+        ).toBeUndefined();
+        expect(runner.mock.calls.filter((call) => call[1][1] === "split")).toHaveLength(1);
+      } finally {
+        await owner.release();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+    it("does not dispatch an operation whose preflight overlaps shutdown", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "target-preflight-stop-"));
+      const owner = await acquireGuard({ directory: dir, observe: async () => observation });
+      if (!owner) throw new Error("missing owner");
+      let allow!: (data: string) => void;
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const runner = vi.fn<Runner>(async (_path, args) => {
+        if (args[1] === "get") {
+          ready();
+          return new Promise<string>((resolve) => {
+            allow = resolve;
+          });
+        }
+        throw new Error("must not dispatch");
+      });
+      const guard = createTargetGuardedHerdrClient({
+        owner,
+        client: createTypedHerdrClient({ runner }),
+        childEvidence: async () => undefined,
+        resizeBoundary: async () => undefined,
+      });
+      try {
+        const operation = guard.execute({
+          kind: "split",
+          paneId: "root-pane",
+          generation: owner.generation,
+        });
+        await started;
+        const shutdown = guard.shutdown();
+        allow(JSON.stringify({ result: { pane: rootPane } }));
+        expect((await operation).status).toBe("rejected");
+        expect(await shutdown).toBe("released");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "split")).toHaveLength(0);
+      } finally {
+        await owner.release();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+    it("does not dispatch after the recovery marker is recorded if shutdown starts during the final target check", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "target-post-marker-stop-"));
+      const owner = await acquireGuard({ directory: dir, observe: async () => observation });
+      if (!owner) throw new Error("missing owner");
+      let count = 0;
+      let allow!: (data: string) => void;
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const reply = JSON.stringify({ result: { pane: rootPane } });
+      const runner = vi.fn<Runner>(async (_path, args) => {
+        if (args[1] !== "get") throw new Error("must not dispatch");
+        count++;
+        if (count === 2) {
+          ready();
+          return new Promise<string>((resolve) => {
+            allow = resolve;
+          });
+        }
+        return reply;
+      });
+      const guard = createTargetGuardedHerdrClient({
+        owner,
+        client: createTypedHerdrClient({ runner }),
+        childEvidence: async () => undefined,
+        resizeBoundary: async () => undefined,
+      });
+      try {
+        const operation = guard.execute({
+          kind: "split",
+          paneId: "root-pane",
+          generation: owner.generation,
+        });
+        await started;
+        const shutdown = guard.shutdown();
+        allow(reply);
+        expect((await operation).status).toBe("rejected");
+        expect(await shutdown).toBe("retained");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "split")).toHaveLength(0);
+      } finally {
+        await owner.release();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+    it("does not dispatch when the owner itself starts shutdown during final preflight", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "target-owner-stop-"));
+      const owner = await acquireGuard({ directory: dir, observe: async () => observation });
+      if (!owner) throw new Error("missing owner");
+      let count = 0;
+      let allow!: (data: string) => void;
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const reply = JSON.stringify({ result: { pane: rootPane } });
+      const runner = vi.fn<Runner>(async (_path, args) => {
+        if (args[1] !== "get") throw new Error("must not dispatch");
+        if (++count === 2) {
+          ready();
+          return new Promise<string>((resolve) => {
+            allow = resolve;
+          });
+        }
+        return reply;
+      });
+      const guard = createTargetGuardedHerdrClient({
+        owner,
+        client: createTypedHerdrClient({ runner }),
+        childEvidence: async () => undefined,
+        resizeBoundary: async () => undefined,
+      });
+      try {
+        const operation = guard.execute({
+          kind: "split",
+          paneId: "root-pane",
+          generation: owner.generation,
+        });
+        await started;
+        expect(await owner.shutdown()).toBe("pending");
+        allow(reply);
+        expect((await operation).status).toBe("rejected");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "split")).toHaveLength(0);
+      } finally {
+        await owner.release();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+    it("does not release the owner while a queued request is still in preflight", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "target-owner-preflight-"));
+      const owner = await acquireGuard({ directory: dir, observe: async () => observation });
+      if (!owner) throw new Error("missing owner");
+      let allow!: (data: string) => void;
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const runner = vi.fn<Runner>(async () => {
+        ready();
+        return new Promise<string>((resolve) => {
+          allow = resolve;
+        });
+      });
+      const guard = createTargetGuardedHerdrClient({
+        owner,
+        client: createTypedHerdrClient({ runner }),
+        childEvidence: async () => undefined,
+        resizeBoundary: async () => undefined,
+      });
+      try {
+        const operation = guard.execute({
+          kind: "split",
+          paneId: "root-pane",
+          generation: owner.generation,
+        });
+        await started;
+        expect(await owner.shutdown()).toBe("pending");
+        allow(JSON.stringify({ result: { pane: rootPane } }));
+        expect((await operation).status).toBe("rejected");
+        expect(await owner.shutdown()).toBe("released");
+      } finally {
+        await owner.release();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
   },
 );
