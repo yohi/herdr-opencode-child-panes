@@ -10,6 +10,9 @@ export const agentSessionSchema = z.object({
 
 export const paneInfoSchema = z.object({
   pane_id: z.string().min(1),
+  terminal_id: z.string().min(1).optional(),
+  workspace_id: z.string().min(1).optional(),
+  tab_id: z.string().min(1).optional(),
   agent: z.string().min(1).optional(),
   agent_session: agentSessionSchema.optional(),
 });
