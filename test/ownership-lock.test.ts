@@ -20,6 +20,7 @@ describe.skipIf(process.platform !== "linux")("Linux abstract ownership lock", (
     const first = await acquireOwnershipLock(key);
     expect(first).toBeDefined();
     if (!first) throw new Error("first lock unavailable");
+    expect(first.isHeld()).toBe(true);
     leases.push(first);
     expect(await acquireOwnershipLock(key)).toBeUndefined();
     const other = await acquireOwnershipLock({ server, rootSessionId: "ses_other_test" });
@@ -27,6 +28,7 @@ describe.skipIf(process.platform !== "linux")("Linux abstract ownership lock", (
     if (!other) throw new Error("other lock unavailable");
     leases.push(other);
     await first.release();
+    expect(first.isHeld()).toBe(false);
     await first.release();
     const successor = await acquireOwnershipLock(key);
     expect(successor).toBeDefined();

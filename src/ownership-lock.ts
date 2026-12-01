@@ -16,6 +16,7 @@ export interface OwnershipLockKey {
 }
 
 export interface OwnershipLock {
+  isHeld(): boolean;
   release(): Promise<void>;
 }
 
@@ -58,7 +59,7 @@ export async function acquireOwnershipLock(
       ]),
     )
     .digest("hex");
-  const socket = createServer();
+  const socket = createServer((connection) => connection.destroy());
   const bound = await new Promise<boolean>((resolve) => {
     socket.once("error", () => resolve(false));
     socket.listen(`\0herdr-opencode-${digest}`, () => resolve(true));
@@ -66,6 +67,9 @@ export async function acquireOwnershipLock(
   if (!bound) return undefined;
   let releasePromise: Promise<void> | undefined;
   return {
+    isHeld(): boolean {
+      return releasePromise === undefined && socket.listening;
+    },
     release(): Promise<void> {
       releasePromise ??= new Promise<void>((resolve) => socket.close(() => resolve()));
       return releasePromise;
