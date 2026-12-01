@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, realpath, unlink } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { createOwnerGeneration } from "./owner-generation.js";
 import { acquireOwnershipLock, acquireRecoveryScopeLock } from "./ownership-lock.js";
@@ -89,9 +90,31 @@ function identity(value: RootObservation | undefined): string | undefined {
   }
 }
 
+/**
+ * Canonical recovery root derived from a passwd-home anchor. Environment
+ * overrides such as XDG_STATE_HOME or HOME are deliberately not consulted:
+ * a per-process difference could fragment the recovery scope and let a
+ * crashed owner's unresolved marker be missed. Unresolvable anchors fail
+ * closed so the guard is never acquired without a stable recovery scope.
+ */
+export function resolveRecoveryRoot(home: string | undefined): string | undefined {
+  if (typeof home !== "string" || home === "" || home.trim() !== home || !home.startsWith("/"))
+    return;
+  return join(home, ".local", "state", "opencode-herdr-child-panes", "recovery");
+}
+
+function passwdHome(): string | undefined {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function acquireGuard(options: {
-  readonly directory: string;
   readonly observe: ObserveRoot;
+  /** Test-only anchor override isolating markers from the real passwd home; product code must omit it. */
+  readonly recoveryHome?: string | undefined;
 }) {
   if (process.platform !== "linux" || typeof process.getuid !== "function") return;
   let observation: RootObservation | undefined;
@@ -102,10 +125,12 @@ export async function acquireGuard(options: {
   }
   const expected = identity(observation);
   if (!observation || !expected) return;
+  const recoveryRoot = resolveRecoveryRoot(options.recoveryHome ?? passwdHome());
+  if (!recoveryRoot) return;
   let directory: string;
   try {
-    await mkdir(options.directory, { recursive: true, mode: 0o700 });
-    const stat = await lstat(options.directory);
+    await mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
+    const stat = await lstat(recoveryRoot);
     if (
       !stat.isDirectory() ||
       stat.isSymbolicLink() ||
@@ -113,7 +138,7 @@ export async function acquireGuard(options: {
       (stat.mode & 0o077) !== 0
     )
       return;
-    directory = await realpath(options.directory);
+    directory = await realpath(recoveryRoot);
   } catch {
     return;
   }
@@ -121,7 +146,7 @@ export async function acquireGuard(options: {
     .update(JSON.stringify([process.getuid(), observation.session.id]))
     .digest("hex");
   const markerPath = join(directory, `${digest}.json`);
-  const recoveryLock = await acquireRecoveryScopeLock(markerPath);
+  const recoveryLock = await acquireRecoveryScopeLock(observation.session.id);
   if (!recoveryLock) return;
   const heldRecoveryLock = recoveryLock;
   const lock = await acquireOwnershipLock({

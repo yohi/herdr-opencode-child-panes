@@ -10,8 +10,8 @@ const rootPane = { pane_id: "root-pane", terminal_id: "rt", workspace_id: "w", t
 const childPane = { pane_id: "child", terminal_id: "ct", workspace_id: "w", tab_id: "tab" };
 const observation = {
   server: { pid: 2222, version: "2.3.2", urls: ["http://127.0.0.1:3000"] },
-  route: "root",
-  session: { id: "root", created: 1, parent: null },
+  route: "target-root",
+  session: { id: "target-root", created: 1, parent: null },
   pane: {
     herdrSession: "h",
     socketPath: "/s",
@@ -33,7 +33,7 @@ async function withOwner(
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   const owner = await acquireGuard({
-    directory: dir,
+    recoveryHome: dir,
     observe: options.observe ?? (async () => observation),
   });
   if (!owner) throw new Error("missing owner");
@@ -48,7 +48,7 @@ async function withOwner(
 
 function makeProof(owner: Owner, overrides: Partial<ChildEvidence> = {}): ChildEvidence {
   return {
-    rootSessionId: "root",
+    rootSessionId: "target-root",
     rootIncarnation: 1,
     serverPid: 2222,
     serverVersion: "2.3.2",
@@ -462,7 +462,7 @@ describe.skipIf(process.platform !== "linux")(
         expect((await queued).status).toBe("rejected");
         expect(await shutdown).toBe("retained");
         expect(
-          await acquireGuard({ directory: dir, observe: async () => observation }),
+          await acquireGuard({ recoveryHome: dir, observe: async () => observation }),
         ).toBeUndefined();
         expect(runner.mock.calls.filter((call) => call[1][1] === "split")).toHaveLength(1);
       });

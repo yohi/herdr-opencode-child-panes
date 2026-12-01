@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { acquireGuard } from "../src/ownership-guard.js";
+import { acquireGuard, resolveRecoveryRoot } from "../src/ownership-guard.js";
 import { acquireOwnershipLock } from "../src/ownership-lock.js";
 
 const root = {
@@ -29,21 +29,23 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
     let observed = structuredClone(root);
-    const first = await acquireGuard({ directory: dir, observe: async () => observed });
+    const first = await acquireGuard({ recoveryHome: dir, observe: async () => observed });
     expect(first).toBeDefined();
     if (!first) throw new Error("missing owner");
     expect(await first.begin()).toBe(true);
     first.finishUnknown();
     await first.release();
     observed = { ...observed, server: { ...observed.server, pid: 1235 } };
-    expect(await acquireGuard({ directory: dir, observe: async () => observed })).toBeUndefined();
+    expect(
+      await acquireGuard({ recoveryHome: dir, observe: async () => observed }),
+    ).toBeUndefined();
   });
 
   it("revokes after root pane terminal changes", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
     let observed = structuredClone(root);
-    const guard = await acquireGuard({ directory: dir, observe: async () => observed });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => observed });
     expect(guard).toBeDefined();
     if (!guard) throw new Error("missing owner");
     observed = { ...observed, pane: { ...observed.pane, terminalId: "new" } };
@@ -56,7 +58,7 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
   it("rejects concurrent begin and release while an operation is in flight", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
-    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     expect(guard).toBeDefined();
     if (!guard) throw new Error("missing owner");
     const begins = await Promise.all([guard.begin(), guard.begin()]);
@@ -69,7 +71,7 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
   it("keeps the marker across known operations and quarantines unknown operations", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
-    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     if (!guard) throw new Error("missing owner");
     expect(await guard.begin()).toBe(true);
     guard.finishKnown();
@@ -77,12 +79,12 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     guard.finishUnknown();
     expect(await guard.begin()).toBe(false);
     await guard.release();
-    expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+    expect(await acquireGuard({ recoveryHome: dir, observe: async () => root })).toBeUndefined();
   });
   it("removes its marker and releases only with matching independent empty-state evidence", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
-    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     if (!guard) throw new Error("missing owner");
     expect(await guard.begin()).toBe(true);
     guard.finishKnown();
@@ -99,19 +101,19 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
         unresolvedOperations: [],
       })),
     ).toBe("released");
-    const successor = await acquireGuard({ directory: dir, observe: async () => root });
+    const successor = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     expect(successor).toBeDefined();
     if (successor) await successor.release();
   });
   it("preserves a marker when empty-state evidence is absent", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
-    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     if (!guard) throw new Error("missing owner");
     expect(await guard.begin()).toBe(true);
     guard.finishKnown();
     expect(await guard.shutdown()).toBe("retained");
-    expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+    expect(await acquireGuard({ recoveryHome: dir, observe: async () => root })).toBeUndefined();
   });
   it("releases the recovery lock when ownership lock acquisition fails", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
@@ -126,11 +128,11 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     });
     if (!lock) throw new Error("missing lock");
     try {
-      expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+      expect(await acquireGuard({ recoveryHome: dir, observe: async () => root })).toBeUndefined();
     } finally {
       await lock.release();
     }
-    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     expect(guard).toBeDefined();
     await guard?.release();
   });
@@ -139,7 +141,7 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     async (condition) => {
       const dir = await mkdtemp(join(tmpdir(), "guard-"));
       dirs.push(dir);
-      const guard = await acquireGuard({ directory: dir, observe: async () => root });
+      const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
       if (!guard) throw new Error("missing owner");
       expect(await guard.begin()).toBe(true);
       if (condition === "unknown") guard.finishUnknown();
@@ -163,13 +165,13 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
         })),
       ).toBe("retained");
       expect(await readFile(guard.markerPath, "utf8")).toBeTruthy();
-      expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+      expect(await acquireGuard({ recoveryHome: dir, observe: async () => root })).toBeUndefined();
     },
   );
   it("retains both markers if the clearing path is occupied", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
-    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     if (!guard) throw new Error("missing owner");
     expect(await guard.begin()).toBe(true);
     guard.finishKnown();
@@ -196,7 +198,7 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     let resolve!: (value: typeof root) => void;
     let delayed = false;
     const guard = await acquireGuard({
-      directory: dir,
+      recoveryHome: dir,
       observe: async () =>
         delayed
           ? new Promise<typeof root>((r) => {
@@ -216,7 +218,7 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
   it("rejects corrupt markers, non-root and passive clients", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
-    const guard = await acquireGuard({ directory: dir, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => root });
     expect(guard).toBeDefined();
     if (!guard) throw new Error("missing owner");
     expect(await guard.begin()).toBe(true);
@@ -226,13 +228,13 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     expect(await guard.validate()).toBe(false);
     guard.finishUnknown();
     await guard.release();
-    expect(await acquireGuard({ directory: dir, observe: async () => root })).toBeUndefined();
+    expect(await acquireGuard({ recoveryHome: dir, observe: async () => root })).toBeUndefined();
     expect(
-      await acquireGuard({ directory: dir, observe: async () => ({ ...root, passive: true }) }),
+      await acquireGuard({ recoveryHome: dir, observe: async () => ({ ...root, passive: true }) }),
     ).toBeUndefined();
     expect(
       await acquireGuard({
-        directory: dir,
+        recoveryHome: dir,
         observe: async () => ({ ...root, session: { ...root.session, parent: "other" } }),
       }),
     ).toBeUndefined();
@@ -243,12 +245,12 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     dirs.push(dir);
     expect(
       await acquireGuard({
-        directory: dir,
+        recoveryHome: dir,
         observe: async () => ({ ...root, pane: { ...root.pane, terminalId: "" } }),
       }),
     ).toBeUndefined();
     expect(
-      await acquireGuard({ directory: dir, observe: async () => ({ ...root, route: "other" }) }),
+      await acquireGuard({ recoveryHome: dir, observe: async () => ({ ...root, route: "other" }) }),
     ).toBeUndefined();
   });
 
@@ -258,7 +260,7 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     let resolve!: (value: typeof root) => void;
     let delayed = false;
     const guard = await acquireGuard({
-      directory: dir,
+      recoveryHome: dir,
       observe: async () =>
         delayed
           ? new Promise<typeof root>((r) => {
@@ -284,12 +286,53 @@ describe.skipIf(process.platform !== "linux")("ownership guard", () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);
     let current = root;
-    const guard = await acquireGuard({ directory: dir, observe: async () => current });
+    const guard = await acquireGuard({ recoveryHome: dir, observe: async () => current });
     if (!guard) throw new Error("missing owner");
     current = changed;
     expect(await guard.validate(guard.generation)).toBe(false);
     current = root;
     expect(await guard.validate(guard.generation)).toBe(false);
     await guard.release();
+  });
+
+  it.each([
+    ["empty", ""],
+    ["relative", "relative/anchor"],
+  ])("fails closed when the recovery anchor is %s", async (_name, anchor) => {
+    expect(resolveRecoveryRoot(undefined)).toBeUndefined();
+    expect(resolveRecoveryRoot(anchor)).toBeUndefined();
+    expect(await acquireGuard({ recoveryHome: anchor, observe: async () => root })).toBeUndefined();
+  });
+
+  it("derives the recovery root from the anchor and not from the environment", () => {
+    const previousStateHome = process.env.XDG_STATE_HOME;
+    const previousHome = process.env.HOME;
+    try {
+      process.env.XDG_STATE_HOME = "/tmp/env-fragmented-state";
+      process.env.HOME = "/tmp/env-fragmented-home";
+      expect(resolveRecoveryRoot("/anchor")).toBe(
+        "/anchor/.local/state/opencode-herdr-child-panes/recovery",
+      );
+    } finally {
+      if (previousStateHome === undefined) process.env.XDG_STATE_HOME = undefined;
+      else process.env.XDG_STATE_HOME = previousStateHome;
+      if (previousHome === undefined) process.env.HOME = undefined;
+      else process.env.HOME = previousHome;
+    }
+  });
+
+  it("denies a competing same-root acquisition from a different recovery anchor", async () => {
+    // R02: the recovery scope must not fragment across caller-provided anchors.
+    const dirA = await mkdtemp(join(tmpdir(), "guard-anchor-a-"));
+    const dirB = await mkdtemp(join(tmpdir(), "guard-anchor-b-"));
+    dirs.push(dirA, dirB);
+    const first = await acquireGuard({ recoveryHome: dirA, observe: async () => root });
+    expect(first).toBeDefined();
+    if (!first) throw new Error("missing owner");
+    expect(await acquireGuard({ recoveryHome: dirB, observe: async () => root })).toBeUndefined();
+    await first.release();
+    const successor = await acquireGuard({ recoveryHome: dirB, observe: async () => root });
+    expect(successor).toBeDefined();
+    await successor?.release();
   });
 });

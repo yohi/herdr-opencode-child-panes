@@ -45,7 +45,7 @@ async function startGuardChild(
   const script = `
     import { acquireGuard } from ${JSON.stringify(pathToFileURL(bundle).href)};
     const root = ${JSON.stringify(crashRoot(observeRoute))};
-    const guard = await acquireGuard({ directory: ${JSON.stringify(markers)}, observe: async () => root });
+    const guard = await acquireGuard({ recoveryHome: ${JSON.stringify(markers)}, observe: async () => root });
 ${body}
   `;
   return { dir, markers, child: spawnNodeScript(script) };
@@ -67,16 +67,32 @@ if (guard) process.stdin.resume();
       expect(output.trim()).toBe("ready");
       const otherRoot = crashRoot("scope-root");
       const otherPid = { ...otherRoot, server: { ...otherRoot.server, pid: 98766 } };
-      const competing = await acquireGuard({ directory: markers, observe: async () => otherPid });
+      const competing = await acquireGuard({
+        recoveryHome: markers,
+        observe: async () => otherPid,
+      });
       if (competing) await competing.release();
       expect(competing).toBeUndefined();
+      // R02: a competing caller must not fragment the recovery scope by
+      // passing a different recovery anchor for the same root session.
+      const fragmentedAnchor = await mkdtemp(join(tmpdir(), "owner-fragment-"));
+      try {
+        expect(
+          await acquireGuard({
+            recoveryHome: fragmentedAnchor,
+            observe: async () => otherPid,
+          }),
+        ).toBeUndefined();
+      } finally {
+        await rm(fragmentedAnchor, { recursive: true, force: true });
+      }
       const independentRoot = {
         ...otherRoot,
         route: "other-root",
         session: { ...otherRoot.session, id: "other-root" },
       };
       const independent = await acquireGuard({
-        directory: markers,
+        recoveryHome: markers,
         observe: async () => independentRoot,
       });
       expect(independent).toBeDefined();
@@ -111,11 +127,11 @@ process.stdin.resume();
       await exit;
       const killedRoot = crashRoot("root-crash");
       expect(
-        await acquireGuard({ directory: markers, observe: async () => killedRoot }),
+        await acquireGuard({ recoveryHome: markers, observe: async () => killedRoot }),
       ).toBeUndefined();
       expect(
         await acquireGuard({
-          directory: markers,
+          recoveryHome: markers,
           observe: async () => ({
             ...killedRoot,
             server: { ...killedRoot.server, pid: killedRoot.server.pid + 1 },

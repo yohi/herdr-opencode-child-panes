@@ -39,18 +39,19 @@ async function acquireSocketLock(digest: string): Promise<OwnershipLock | undefi
   };
 }
 
-/** markerPath must be based on the canonical recovery directory. */
+/**
+ * Identity is derived only from the UID and root session. Callers cannot
+ * fragment the shared recovery scope by varying marker directories; the
+ * marker file location must instead be canonicalized by the ownership guard's
+ * fixed recovery-root decision so a crashed owner's marker stays discoverable.
+ */
 export async function acquireRecoveryScopeLock(
-  markerPath: string,
+  rootSessionId: string,
 ): Promise<OwnershipLock | undefined> {
-  if (
-    process.platform !== "linux" ||
-    typeof process.getuid !== "function" ||
-    !markerPath.startsWith("/")
-  )
+  if (process.platform !== "linux" || typeof process.getuid !== "function" || !rootSessionId.trim())
     return;
   const digest = createHash("sha256")
-    .update(JSON.stringify(["recovery", process.getuid(), markerPath]))
+    .update(JSON.stringify(["recovery", process.getuid(), rootSessionId]))
     .digest("hex");
   return acquireSocketLock(digest);
 }

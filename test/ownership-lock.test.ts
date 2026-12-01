@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
-import { acquireOwnershipLock } from "../src/ownership-lock.js";
+import { acquireOwnershipLock, acquireRecoveryScopeLock } from "../src/ownership-lock.js";
 import { readFirstStdout, spawnNodeScript } from "../test-support/herdr-child-process.js";
 
 const server = { pid: 12345, version: "2.3.2", canonicalUrl: "http://127.0.0.1:4096" };
@@ -71,5 +71,27 @@ describe.skipIf(process.platform !== "linux")("Linux abstract ownership lock", (
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("Linux recovery scope lock", () => {
+  it("excludes competing callers for the same root session regardless of marker path", async () => {
+    const first = await acquireRecoveryScopeLock("ses_recovery_scope");
+    expect(first).toBeDefined();
+    if (!first) throw new Error("first recovery lock unavailable");
+    leases.push(first);
+    expect(await acquireRecoveryScopeLock("ses_recovery_scope")).toBeUndefined();
+    const other = await acquireRecoveryScopeLock("ses_recovery_other");
+    expect(other).toBeDefined();
+    if (other) leases.push(other);
+    await first.release();
+    const successor = await acquireRecoveryScopeLock("ses_recovery_scope");
+    expect(successor).toBeDefined();
+    if (successor) leases.push(successor);
+  });
+
+  it("rejects a missing or empty root session id", async () => {
+    expect(await acquireRecoveryScopeLock("")).toBeUndefined();
+    expect(await acquireRecoveryScopeLock("   ")).toBeUndefined();
   });
 });
