@@ -93,9 +93,9 @@
 - Modify: `README.ja.md`
 - Modify: `src/tui.ts`
 
-- [ ] Update credential acceptance, current catalog adoption, legacy usage guidance, and TUI entry comments without claiming profile activation or host acceptance.
-- [ ] Run `git diff --check` and inspect the documentation diff against `src/auth-catalog.ts`.
-- [ ] Commit this task.
+- [x] Update credential acceptance, current catalog adoption, legacy usage guidance, and TUI entry comments without claiming profile activation or host acceptance.
+- [x] Run `git diff --check` and inspect the documentation diff against `src/auth-catalog.ts`.
+- [x] Commit this task.
 
 ### Final verification
 
