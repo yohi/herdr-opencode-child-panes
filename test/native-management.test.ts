@@ -42,6 +42,7 @@ async function world(
   options: {
     onRun?: "child" | "none";
     failSplit?: boolean;
+    heartbeatMs?: number;
   } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "nm-"));
@@ -167,7 +168,7 @@ async function world(
                 HERDR_CHILD_PANES_AUTH_PROFILE: "fixture-approved",
               },
               herdr,
-              heartbeatMs: 20,
+              heartbeatMs: options.heartbeatMs ?? 20,
               pollMs: 20,
               authObservation: fixtureObservation,
             }).then((cleanup) => {
@@ -210,7 +211,7 @@ async function world(
       env: { ...env, ...envExtra },
       herdr,
       pollMs: 20,
-      heartbeatMs: 20,
+      heartbeatMs: options.heartbeatMs ?? 20,
       completionPollMs: 25,
       completionTimeoutMs: 2_000,
       authObservation: fixtureObservation,
@@ -262,7 +263,7 @@ const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe("Native TUI child pane management (product entry)", () => {
   it("spawns, attaches through the launcher, idle-closes under guard and reopens a child", async () => {
-    const w = await world();
+    const w = await world({ heartbeatMs: 2_000 });
     const { root } = await w.startRoot();
     await vi.waitFor(() => expect(w.listeners.size).toBe(1));
 
@@ -481,8 +482,10 @@ describe("Native management opt-in and profile gating", () => {
 });
 
 describe("Guarded adapters", () => {
-  async function adapters(options: { onRun?: "child" | "none"; maxPanes?: number } = {}) {
-    const w = await world({ onRun: options.onRun });
+  async function adapters(
+    options: { onRun?: "child" | "none"; maxPanes?: number; heartbeatMs?: number } = {},
+  ) {
+    const w = await world({ onRun: options.onRun, heartbeatMs: options.heartbeatMs });
     let runtime: RootRuntime | undefined;
     // No auth profile env: the hook below is the only management, so nothing else runs.
     const { root } = await w.startRoot(
@@ -525,7 +528,9 @@ describe("Guarded adapters", () => {
   });
 
   it("confirms an attach only after the Root accepts the child's completion", async () => {
-    const { w, registry, runtime, herdrClient, attachLauncher } = await adapters();
+    const { w, registry, runtime, herdrClient, attachLauncher } = await adapters({
+      heartbeatMs: 2_000,
+    });
     expect(registry.reservePaneCapacity("child", 2)).toBe(true);
     const pane = await herdrClient.splitPane(right);
     expect(pane).toBe("child-pane-1");
