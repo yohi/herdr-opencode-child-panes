@@ -117,6 +117,8 @@ export function createTargetGuardedHerdrClient(deps: {
   readonly owner: Owner;
   readonly client: TypedClient;
   readonly childEvidence: (paneId: string) => Promise<ChildEvidence | undefined>;
+  /** Root-issued attribution for closing a pane after its OpenCode session is deleted. */
+  readonly closeEvidence?: (paneId: string) => Promise<ChildEvidence | undefined>;
   readonly resizeBoundary: (
     paneId: string,
   ) => Promise<{ readonly complete: boolean; readonly affected: readonly string[] } | undefined>;
@@ -142,8 +144,10 @@ export function createTargetGuardedHerdrClient(deps: {
       return false;
     }
   }
-  async function child(paneId: string): Promise<ChildEvidence | undefined> {
-    const proof = await deps.childEvidence(paneId);
+  function validateTargetEvidence(
+    proof: ChildEvidence | undefined,
+    paneId: string,
+  ): ChildEvidence | undefined {
     if (
       !proof ||
       proof.valid !== true ||
@@ -169,6 +173,15 @@ export function createTargetGuardedHerdrClient(deps: {
     )
       return;
     return structuredClone(proof);
+  }
+  async function child(paneId: string): Promise<ChildEvidence | undefined> {
+    return validateTargetEvidence(await deps.childEvidence(paneId), paneId);
+  }
+  async function closeTarget(paneId: string): Promise<ChildEvidence | undefined> {
+    return validateTargetEvidence(
+      await (deps.closeEvidence ?? deps.childEvidence)(paneId),
+      paneId,
+    );
   }
   async function targetMatches(
     paneId: string,
@@ -269,8 +282,9 @@ export function createTargetGuardedHerdrClient(deps: {
             authority &&
             checkStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile);
           if (authority && !startup) return { status: "rejected", reason: "startup-invalid" };
+          const getProof = captured.kind === "close" ? closeTarget : child;
           const proof =
-            authority || captured.paneId === root.paneId ? undefined : await child(captured.paneId);
+            authority || captured.paneId === root.paneId ? undefined : await getProof(captured.paneId);
           const paneProof = startup?.pane ?? proof;
           if (
             (captured.paneId !== root.paneId && !paneProof) ||
@@ -283,7 +297,7 @@ export function createTargetGuardedHerdrClient(deps: {
             return { status: "rejected", reason: "marker-unavailable" };
           let settled = false;
           try {
-            const fresh = proof && (await child(captured.paneId));
+            const fresh = proof && (await getProof(captured.paneId));
             if (
               !(await deps.owner.validate(captured.generation)) ||
               (proof && !sameChildIdentity(fresh, proof)) ||
@@ -348,7 +362,7 @@ export function createTargetGuardedHerdrClient(deps: {
               // generation and verified pane absence (B01 result contract, F-002).
               ((captured.kind !== "close" || result.status !== "applied") &&
                 proof &&
-                !sameChildIdentity(await child(captured.paneId), proof)) ||
+                !sameChildIdentity(await getProof(captured.paneId), proof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
               !(await deps.owner.validate(captured.generation))
             )

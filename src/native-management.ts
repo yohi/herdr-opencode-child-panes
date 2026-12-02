@@ -223,7 +223,11 @@ export function createGuardedAdapters(input: {
         let confirmed = false;
         while (Date.now() < deadline && !input.isStopped()) {
           if (!confirmed) confirmed = await runtime.confirmLaunch(target.launchId);
-          if (confirmed && (await runtime.childEvidence(target.pane.paneId))) return true;
+          if (Date.now() >= deadline || input.isStopped()) break;
+          if (confirmed) {
+            const evidence = await runtime.childEvidence(target.pane.paneId);
+            if (evidence && Date.now() < deadline && !input.isStopped()) return true;
+          }
           if (!(await runtime.owner.validate())) break;
           await sleep(input.completionPollMs);
         }

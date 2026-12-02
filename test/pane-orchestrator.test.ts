@@ -304,6 +304,24 @@ describe("createPaneOrchestrator", () => {
       );
     });
 
+    it("does not register a child if its parent becomes terminal during ownership resolution", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
+
+      // Work can arrive while the asynchronous ownership check is in flight.
+      await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+      expect(fixture.registry.transitionTo(PARENT_ID, "closed")).toBe(true);
+
+      resolveOwnership(true);
+      await created;
+
+      expect(fixture.registry.has(CHILD_ID)).toBe(false);
+      expect(fixture.splitPane).not.toHaveBeenCalled();
+      expect(fixture.attach).not.toHaveBeenCalled();
+    });
+
     it("does not start another ownership resolution for duplicate create while one is pending", async () => {
       const fixture = createFixture();
       const { created, resolveOwnership } = await holdOwnershipResolution(fixture);

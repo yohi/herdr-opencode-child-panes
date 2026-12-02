@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChildSessionRegistry } from "../src/child-session-registry.js";
 import { createTypedHerdrClient } from "../src/herdr-client.js";
 import { createGuardedAdapters } from "../src/native-management.js";
+import type { ChildEvidence } from "../src/guarded-herdr-client.js";
 import type { RootRuntime } from "../src/root-runtime.js";
 import { type TuiDependencies, setupTui } from "../src/tui-plugin.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
@@ -426,15 +427,17 @@ describe("Native TUI child pane management (product entry)", () => {
     await settle(100);
     w.sessions.delete("child");
     w.emit("session.deleted", { sessionID: "child" });
-    await settle(150);
+    await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1));
     const splits = w.mutations("pane split").length;
     w.active("child");
     w.created("child", w.rootId);
     w.active("child");
     await settle(250);
     expect(w.mutations("pane split")).toHaveLength(splits);
-    // Only the child's own pane may ever be closed.
-    for (const call of w.mutations("pane close")) expect(call.args).toContain("child-pane-1");
+    // Root-issued pane provenance remains sufficient to close its pane after
+    // the public session record has disappeared.
+    expect(w.mutations("pane close")[0].args).toContain("child-pane-1");
+    expect(w.panes.has("child-pane-1")).toBe(false);
   });
 });
 
@@ -483,7 +486,13 @@ describe("Native management opt-in and profile gating", () => {
 
 describe("Guarded adapters", () => {
   async function adapters(
-    options: { onRun?: "child" | "none"; maxPanes?: number; heartbeatMs?: number } = {},
+    options: {
+      onRun?: "child" | "none";
+      maxPanes?: number;
+      heartbeatMs?: number;
+      completionTimeoutMs?: number;
+      isStopped?: () => boolean;
+    } = {},
   ) {
     const w = await world({ onRun: options.onRun, heartbeatMs: options.heartbeatMs });
     let runtime: RootRuntime | undefined;
@@ -506,11 +515,11 @@ describe("Guarded adapters", () => {
       client: root.ctx.client,
       workspaceID: null,
       auth: fixtureAuth(runtime.owner),
-      completionTimeoutMs: 400,
+      completionTimeoutMs: options.completionTimeoutMs ?? 400,
       completionPollMs: 20,
       maxPanes: options.maxPanes ?? 2,
       registry,
-      isStopped: () => false,
+      isStopped: options.isStopped ?? (() => false),
     });
     return { w, registry, runtime, ...created };
   }
@@ -550,6 +559,110 @@ describe("Guarded adapters", () => {
     expect(w.mutations("pane close")).toHaveLength(0);
     expect(await herdrClient.closePane("child-pane-1")).toBe(true);
     expect(w.mutations("pane close").map((call) => call.args[2])).toEqual(["child-pane-1"]);
+  });
+
+  it("rejects an attach when shutdown starts during the final child evidence read", async () => {
+    let stopped = false;
+    const { registry, runtime, herdrClient, attachLauncher } = await adapters({
+      onRun: "none",
+      isStopped: () => stopped,
+    });
+    vi.spyOn(runtime, "confirmLaunch").mockResolvedValue(true);
+    let releaseEvidence: ((evidence: ChildEvidence) => void) | undefined;
+    const evidence = new Promise<ChildEvidence>((resolve) => {
+      releaseEvidence = resolve;
+    });
+    vi.spyOn(runtime, "childEvidence").mockReturnValue(evidence);
+
+    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
+
+    const attaching = attachLauncher.attach({
+      paneId: pane,
+      sessionId: "child",
+      serverUrl: new URL("http://127.0.0.1:3000/"),
+      directory: "/work",
+    });
+    await vi.waitFor(() => expect(runtime.childEvidence).toHaveBeenCalledWith(pane));
+    stopped = true;
+    releaseEvidence?.({
+      rootSessionId: "root",
+      rootIncarnation: 10,
+      serverPid: 41391,
+      serverVersion: "2.3.2",
+      serverUrl: "http://127.0.0.1:3000/",
+      herdrSession: "fixture",
+      socketPath: "/tmp/herdr-test.sock",
+      ownerGeneration: runtime.owner.generation,
+      paneId: pane,
+      terminalId: "ct-1",
+      workspaceId: "w",
+      tabId: "t",
+      launchId: "launch",
+      launchGeneration: "generation",
+      sessionId: "child",
+      sessionIncarnation: 20,
+      expiresAt: Date.now() + 1_000,
+      dedicated: true,
+      valid: true,
+    });
+
+    expect(await attaching).toBe(false);
+  });
+
+  it("rejects an attach when its deadline expires during the final child evidence read", async () => {
+    const { registry, runtime, herdrClient, attachLauncher } = await adapters({
+      onRun: "none",
+      completionTimeoutMs: 400,
+    });
+    vi.spyOn(runtime, "confirmLaunch").mockResolvedValue(true);
+    let releaseEvidence: ((evidence: ChildEvidence) => void) | undefined;
+    const evidence = new Promise<ChildEvidence>((resolve) => {
+      releaseEvidence = resolve;
+    });
+    vi.spyOn(runtime, "childEvidence").mockReturnValue(evidence);
+
+    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
+
+    const attaching = attachLauncher.attach({
+      paneId: pane,
+      sessionId: "child",
+      serverUrl: new URL("http://127.0.0.1:3000/"),
+      directory: "/work",
+    });
+    await vi.waitFor(() => expect(runtime.childEvidence).toHaveBeenCalledWith(pane));
+    const startedAt = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(startedAt + 401);
+    releaseEvidence?.({
+      rootSessionId: "root",
+      rootIncarnation: 10,
+      serverPid: 41391,
+      serverVersion: "2.3.2",
+      serverUrl: "http://127.0.0.1:3000/",
+      herdrSession: "fixture",
+      socketPath: "/tmp/herdr-test.sock",
+      ownerGeneration: runtime.owner.generation,
+      paneId: pane,
+      terminalId: "ct-1",
+      workspaceId: "w",
+      tabId: "t",
+      launchId: "launch",
+      launchGeneration: "generation",
+      sessionId: "child",
+      sessionIncarnation: 20,
+      expiresAt: startedAt + 1_000,
+      dedicated: true,
+      valid: true,
+    });
+
+    expect(await attaching).toBe(false);
   });
 
   it("fails an attach without a completion, refuses to close the unconfirmed pane, and counts it as occupied", async () => {

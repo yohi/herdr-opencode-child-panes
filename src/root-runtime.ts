@@ -121,10 +121,49 @@ export function createRootRuntime(input: {
     return registry.childEvidence(paneId, channel(launchId).readStatus, observations(target));
   }
 
+  async function closeEvidence(paneId: string): Promise<ChildEvidence | undefined> {
+    const launchId = launchByPane.get(paneId);
+    const target = launchId ? targets.get(launchId) : undefined;
+    if (!launchId || !target || stopped) return;
+    // Closing is authorized by this Root's own confirmed launch record, not by
+    // a live child-session lookup that may already return SessionNotFound.
+    const confirmed = await registry.activeEvidence(launchId);
+    if (
+      !confirmed ||
+      JSON.stringify(confirmed) !== JSON.stringify(target) ||
+      stopped ||
+      launchByPane.get(paneId) !== launchId ||
+      targets.get(launchId) !== target
+    )
+      return;
+    return {
+      rootSessionId: target.root.sessionId,
+      rootIncarnation: target.root.incarnation,
+      serverPid: target.server.pid,
+      serverVersion: target.server.version,
+      serverUrl: target.server.canonicalUrl,
+      herdrSession: target.pane.herdrSession,
+      socketPath: target.pane.socketPath,
+      ownerGeneration: target.ownerGeneration,
+      paneId: target.pane.paneId,
+      terminalId: target.pane.terminalId,
+      workspaceId: target.pane.workspaceId,
+      tabId: target.pane.tabId,
+      launchId: target.launchId,
+      launchGeneration: target.launchGeneration,
+      sessionId: target.child.sessionId,
+      sessionIncarnation: target.child.incarnation,
+      expiresAt: Date.now() + 5_000,
+      dedicated: true,
+      valid: true,
+    };
+  }
+
   const guarded = createTargetGuardedHerdrClient({
     owner,
     client: herdr,
     childEvidence,
+    closeEvidence,
     // No boundary is claimed yet, so every resize is denied (B05 omission).
     resizeBoundary: async () => undefined,
   });

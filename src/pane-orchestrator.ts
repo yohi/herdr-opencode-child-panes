@@ -493,6 +493,15 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         }
         return;
       }
+      const parentState = registry.get(parentId)?.state;
+      if (parentState === "ignored" || parentState === "failed" || parentState === "closed") {
+        pendingSpawnRequests.delete(sessionId);
+        logger.debug("Child parent became terminal during ownership resolution", {
+          sessionId,
+          parentId,
+        });
+        return;
+      }
       if (!owned) {
         pendingSpawnRequests.delete(sessionId);
         logger.debug("Child session not owned", { sessionId, parentId });
