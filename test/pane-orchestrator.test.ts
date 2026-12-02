@@ -1194,6 +1194,23 @@ describe("createPaneOrchestrator", () => {
       expect(fixture.registry.get("ses_childB")?.state).toBe("attached");
     });
 
+    it("keeps capacity occupied when attach fails and the spawned pane cannot be closed", async () => {
+      const fixture = createFixture({ maxPanes: 1 });
+      fixture.attach.mockResolvedValueOnce(false);
+      fixture.closePane.mockResolvedValueOnce(false);
+
+      await attachChildById(fixture, "ses_orphaned");
+      expect(fixture.registry.get("ses_orphaned")?.state).toBe("failed");
+
+      await attachChildById(fixture, "ses_childB");
+
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+      expect(fixture.registry.get("ses_childB")).toMatchObject({
+        state: "ignored",
+        failureReason: "capacity_limit",
+      });
+    });
+
     it("leaves the ignored child session untouched in Herdr", async () => {
       const fixture = createFixture({ maxPanes: 1 });
       await attachChild(fixture);

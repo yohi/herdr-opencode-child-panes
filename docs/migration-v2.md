@@ -2,11 +2,12 @@
 
 ## Native TUI plugin (OpenCode 2.3.2)
 
-**State (2026-12-02): orchestrator wiring complete; Fixture-verified only. Not production ready.** The older sections below describe the retired server-plugin design and are kept for history.
+**State (2026-12-03): orchestrator wiring and the four approved limited corrections are implemented; fixture/unit verified only. Not production ready.** Candidate A is `UNVERIFIED` / `NOT_APPROVED` with `defaultEnabled: false`; production activation remains on HOLD. The older sections below describe the retired server-plugin design and are kept for history.
 
 ### What changed
 - Pane management is done only by the Native TUI plugin (package export `./tui`, plugin id `herdr-opencode-child-panes`). A Root TUI takes the exclusive owner for its root session, answers non-secret launch evidence on a user-only local socket, subscribes to session events and drives the existing pane lifecycle (spawn on first activity, capacity, idle close, reopen, deletion) **only through the owner-fenced Herdr guard**.
-- A child pane starts the packaged launcher with a non-secret handoff. The launcher re-checks the Root's evidence, discovers the registered local OpenCode service through its public API, and starts a passive child TUI with `--server` (never `--session`); the child navigates to the existing session through the public router. An attach counts only after the Root accepts the child's completion and holds fresh child evidence. A pane whose attach cannot be confirmed is left untouched and keeps occupying capacity.
+- A child pane starts the packaged launcher with a non-secret handoff. The launcher re-checks the Root's evidence, discovers the registered local OpenCode service through its public API, and starts a passive child TUI with `--server` (never `--session`); the child navigates to the existing session through the public router. An attach counts only after the Root accepts the child's completion and holds fresh child evidence. The orchestrator and guarded adapter share one owner-generation capacity ledger: reservations become pane slots on split, and a pane whose attach or close cannot be confirmed remains untouched and occupies capacity.
+- Retiring a pane or stopping its Root revokes the Root Launch Registry entry and any cached startup authority. The passive child starts Heartbeats only after its first status publication succeeds; disposal waits for an in-flight Heartbeat before clearing status.
 - The server-plugin entry (package export `.`, `setupV2`) is **retired**. It subscribes to nothing, calls nothing and only warns once. Loading both entries cannot double-manage panes, and a Native failure never falls back to the old attach path.
 
 ### How to migrate
@@ -19,7 +20,8 @@
 - Linux, same host, same OS user, registered local OpenCode service only. Remote, standalone, unauthenticated servers and other platforms are unsupported.
 - Accepted: the credential is inherited by OpenCode's own child processes (editor, external commands) and is readable by a malicious process of the same user; Herdr operations remain non-atomic (TOCTOU).
 - Not yet accepted by the Owner: the non-atomic window between the Root's evidence reply and the launcher start.
-- Not verified: real OpenCode TUI and Herdr runs, Docker end-to-end, Node 20 and clean install, the authentication profile itself, how the Root obtains a credential observation (currently unknown, so every guarded split is denied), and whether `server.info().urls[0]` is the trailing-slash canonical URL the handoff requires.
+- Not verified: real OpenCode TUI and Herdr runs, Docker end-to-end, Node 20 and clean install, the authentication profile itself, and whether `server.info().urls[0]` is the trailing-slash canonical URL the handoff requires.
+- Owner-generation handoff remains fail-closed: normal disposal without authoritative zero-pane shutdown evidence retains the existing Recovery Marker, so takeover is denied if a pane may remain. No cross-generation pane ledger or new persistence was added.
 - Remaining legacy code: `createAttachLauncher` and `createHerdrClient` are unused by the product path (a test pins this); they are not a supported attach route.
 
 ## Status (2026-10-26)

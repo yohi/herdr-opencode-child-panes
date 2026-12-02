@@ -5,7 +5,7 @@
 [English](README.md)
 
 > [!IMPORTANT]
-> **ペイン管理はNative TUIプラグインへ移行しました（OpenCode 2.3.2対応は作業中）。** サーバープラグインのエントリ（`.`、`setupV2`）は**退役**しており、イベント購読・Herdr操作・ペインのAttachは行わず、移行を促す警告のみを出力します。代わりにTUIエントリ（`./tui`）を読み込んでください。手順は[移行ガイド](docs/migration-v2.md#native-tui-plugin-opencode-232)を参照。Native版は**本番利用できる状態ではありません**: 認証Profileは`UNVERIFIED`で、検証済みProfileへ明示的にOpt-inしない限りペイン管理は無効のままです。実際のOpenCode/Herdrでの受入検証も未実施です。以下のInstall・仕組みの節は退役したサーバーエントリの説明で、履歴として残しています。
+> **ペイン管理はNative TUIプラグインへ移行しました（OpenCode 2.3.2対応は作業中）。** サーバープラグインのエントリ（`.`、`setupV2`）は**退役**しており、イベント購読・Herdr操作・ペインのAttachは行わず、移行を促す警告のみを出力します。代わりにTUIエントリ（`./tui`）を読み込んでください。手順は[移行ガイド](docs/migration-v2.md#native-tui-plugin-opencode-232)を参照。Native版は**本番利用できる状態ではありません**: Candidate Aは`UNVERIFIED` / `NOT_APPROVED`、`defaultEnabled: false`です。Activationには検証済みかつ承認済みのProfileが必要なため、ペイン管理は無効のままです。実際のOpenCode/Herdrでの受入検証も未実施です。以下のInstall・仕組みの節は退役したサーバーエントリの説明で、履歴として残しています。
 
 > [!NOTE]
 > この文書は [English version](README.md) の日本語訳です。

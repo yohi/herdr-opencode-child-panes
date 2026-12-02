@@ -21,6 +21,13 @@ export function createChildSessionRegistry(
   const clearTimeoutFn = options.clearTimeout ?? globalThis.clearTimeout.bind(globalThis);
   const sessions = new Map<string, ChildSession>();
   const timers = new Map<string, SessionTimer>();
+  const paneCapacityReservations = new Set<string>();
+  const capacityPanes = new Map<string, string>();
+  let unknownPaneCapacity = 0;
+
+  function paneCapacityCount(): number {
+    return paneCapacityReservations.size + capacityPanes.size + unknownPaneCapacity;
+  }
 
   function update(sessionId: string, changes: Partial<ChildSession>): void {
     const session = sessions.get(sessionId);
@@ -99,6 +106,40 @@ export function createChildSessionRegistry(
     listByState(state: ChildSessionState): readonly ChildSession[] {
       return [...sessions.values()].filter((session) => session.state === state);
     },
+
+    reservePaneCapacity(sessionId: string, maxPanes: number): boolean {
+      if (paneCapacityReservations.has(sessionId)) {
+        return true;
+      }
+      if (paneCapacityCount() >= maxPanes) {
+        return false;
+      }
+      paneCapacityReservations.add(sessionId);
+      return true;
+    },
+
+    hasPaneCapacityReservation(): boolean {
+      return paneCapacityReservations.size > 0;
+    },
+
+    trackPaneCapacity(sessionId: string, paneId: string): void {
+      paneCapacityReservations.delete(sessionId);
+      capacityPanes.set(paneId, sessionId);
+    },
+
+    releasePaneCapacityReservation(sessionId: string): void {
+      paneCapacityReservations.delete(sessionId);
+    },
+
+    releasePaneCapacity(paneId: string): void {
+      capacityPanes.delete(paneId);
+    },
+
+    retainUnknownPaneCapacity(): void {
+      unknownPaneCapacity += 1;
+    },
+
+    paneCapacityCount,
 
     setTimer(sessionId: string, timer: SessionTimer): void {
       const previousTimer = timers.get(sessionId);

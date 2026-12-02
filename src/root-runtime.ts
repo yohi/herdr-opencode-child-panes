@@ -33,7 +33,7 @@ export interface RootRuntime {
   confirmLaunch(launchId: string): Promise<boolean>;
   /** Continuously revalidated child attribution for a pane this Root launched. */
   childEvidence(paneId: string): Promise<ChildEvidence | undefined>;
-  /** Stops evidence pulses and forgets a pane's launch; the pane itself is left untouched. */
+  /** Stops pulses and revokes a pane's launch and startup authority; the pane is left untouched. */
   retire(paneId: string): void;
 }
 
@@ -41,7 +41,7 @@ export interface RootRuntimeController {
   readonly runtime: RootRuntime;
   readonly registry: Registry;
   readonly guarded: Guarded;
-  /** Stops evidence pulses; the owner itself is shut down through the guarded client. */
+  /** Revokes every launch and stops pulses; the owner is shut down through the guarded client. */
   stop(): void;
 }
 
@@ -93,19 +93,21 @@ export function createRootRuntime(input: {
     const write = channel(launchId).writeLaunch;
     let busy = false;
     const beat = async (): Promise<boolean> => {
-      if (busy || stopped) return !stopped;
+      if (busy || stopped || !targets.has(launchId)) return false;
       busy = true;
+      let published = false;
       try {
-        if (await registry.publishEvidence(launchId, write)) return true;
+        published = await registry.publishEvidence(launchId, write);
       } catch {
         /* fall through: a failed pulse ends tracking */
       } finally {
         busy = false;
       }
+      if (published && !stopped && targets.has(launchId)) return true;
       untrack(launchId);
       return false;
     };
-    if (await beat())
+    if ((await beat()) && !stopped && targets.has(launchId))
       timers.set(
         launchId,
         setInterval(() => void beat(), input.heartbeatMs),
@@ -135,9 +137,17 @@ export function createRootRuntime(input: {
       if (stopped) return;
       const target = await registry.issue(split, child, launchGeneration);
       if (!target) return;
+      if (stopped) {
+        registry.revoke(target.launchId);
+        return;
+      }
       targets.set(target.launchId, target);
       launchByPane.set(target.pane.paneId, target.launchId);
       await track(target.launchId);
+      if (stopped || !targets.has(target.launchId)) {
+        registry.revoke(target.launchId);
+        return;
+      }
       return target;
     },
     async confirmLaunch(launchId) {
@@ -149,6 +159,7 @@ export function createRootRuntime(input: {
     retire(paneId) {
       const launchId = launchByPane.get(paneId);
       if (!launchId) return;
+      registry.revoke(launchId);
       untrack(launchId);
       launchByPane.delete(paneId);
       targets.delete(launchId);
@@ -163,6 +174,10 @@ export function createRootRuntime(input: {
     stop() {
       stopped = true;
       for (const launchId of [...timers.keys()]) untrack(launchId);
+      registry.revokeAll();
+      targets.clear();
+      launchByPane.clear();
+      channels.clear();
     },
   };
 }

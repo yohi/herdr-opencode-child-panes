@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Plugin } from "@opencode/plugin/tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createChildSessionRegistry } from "../src/child-session-registry.js";
 import { createTypedHerdrClient } from "../src/herdr-client.js";
 import { createGuardedAdapters } from "../src/native-management.js";
 import type { RootRuntime } from "../src/root-runtime.js";
@@ -495,6 +496,7 @@ describe("Guarded adapters", () => {
     );
     await vi.waitFor(() => expect(runtime).toBeDefined());
     if (!runtime) throw new Error("runtime unavailable");
+    const registry = createChildSessionRegistry();
     const created = createGuardedAdapters({
       runtime,
       herdr: w.herdr,
@@ -504,9 +506,10 @@ describe("Guarded adapters", () => {
       completionTimeoutMs: 400,
       completionPollMs: 20,
       maxPanes: options.maxPanes ?? 2,
+      registry,
       isStopped: () => false,
     });
-    return { w, ...created };
+    return { w, registry, runtime, ...created };
   }
   const right = { paneId: "root", direction: "right" as const, ratio: 0.66, noFocus: true };
 
@@ -515,15 +518,19 @@ describe("Guarded adapters", () => {
     expect(await herdrClient.splitPane({ ...right, env: { OPENCODE_PASSWORD: "x" } })).toBeNull();
     expect(await herdrClient.splitPane({ ...right, command: "echo" })).toBeNull();
     expect(await herdrClient.splitPane({ ...right, direction: "auto" })).toBeNull();
+    expect(await herdrClient.splitPane(right)).toBeNull();
     expect(await herdrClient.runInPane("root", "echo hi")).toBe(false);
     expect(w.mutations("pane split")).toHaveLength(0);
     expect(w.mutations("pane run")).toHaveLength(0);
   });
 
   it("confirms an attach only after the Root accepts the child's completion", async () => {
-    const { w, herdrClient, attachLauncher } = await adapters();
+    const { w, registry, runtime, herdrClient, attachLauncher } = await adapters();
+    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
     const pane = await herdrClient.splitPane(right);
     expect(pane).toBe("child-pane-1");
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
     const attached = await attachLauncher.attach({
       paneId: pane ?? "",
       sessionId: "child",
@@ -531,6 +538,7 @@ describe("Guarded adapters", () => {
       directory: "/work",
     });
     expect(attached).toBe(true);
+    expect(await runtime.childEvidence("child-pane-1")).toBeDefined();
     // Only the pane this Root launched and confirmed can be closed.
     expect(await herdrClient.closePane("root")).toBe(false);
     expect(await herdrClient.closePane("somebody-elses-pane")).toBe(false);
@@ -540,9 +548,15 @@ describe("Guarded adapters", () => {
   });
 
   it("fails an attach without a completion, refuses to close the unconfirmed pane, and counts it as occupied", async () => {
-    const { w, herdrClient, attachLauncher } = await adapters({ onRun: "none", maxPanes: 1 });
+    const { w, registry, herdrClient, attachLauncher } = await adapters({
+      onRun: "none",
+      maxPanes: 1,
+    });
+    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
     const pane = await herdrClient.splitPane(right);
     expect(pane).toBe("child-pane-1");
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
     const attached = await attachLauncher.attach({
       paneId: pane ?? "",
       sessionId: "child",

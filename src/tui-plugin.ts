@@ -297,27 +297,38 @@ async function setupPassiveChild(
   let attached = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> = Promise.resolve();
+  let heartbeat: Promise<boolean> | undefined;
 
   const run = async () => {
     const result = await showExistingPassiveSession(attachInput);
     if (disposed || result.status !== "attached") return;
     attached = true;
     if (!(await publishChildCompletion(result, channel.writeCompletion))) return;
-    let busy = false;
-    const beat = async () => {
-      if (disposed || busy) return;
-      busy = true;
-      try {
-        if (!(await publishChildStatus(result, statusInput, channel.writeStatus))) {
-          // The status was cleared on failure; a child that lost its route is not resumed.
-          if (timer !== undefined) clearInterval(timer);
-        }
-      } finally {
-        busy = false;
-      }
+    const beat = (): Promise<boolean> => {
+      if (disposed) return Promise.resolve(false);
+      if (heartbeat) return heartbeat;
+      const attempt = publishChildStatus(result, statusInput, channel.writeStatus).then(
+        (published) => {
+          if (!published && timer !== undefined) {
+            clearInterval(timer);
+            timer = undefined;
+          }
+          return published;
+        },
+      );
+      heartbeat = attempt;
+      void attempt.then(
+        () => {
+          if (heartbeat === attempt) heartbeat = undefined;
+        },
+        () => {
+          if (heartbeat === attempt) heartbeat = undefined;
+        },
+      );
+      return attempt;
     };
-    await beat();
-    if (!disposed) timer = setInterval(() => void beat(), deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
+    if (!(await beat()) || disposed) return;
+    timer = setInterval(() => void beat(), deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
   };
   running = run().catch(() => undefined);
 
@@ -327,6 +338,7 @@ async function setupPassiveChild(
       disposed = true;
       if (timer !== undefined) clearInterval(timer);
       await running;
+      await heartbeat?.catch(() => false);
       if (attached) await channel.writeStatus(undefined).catch(() => undefined);
     })();
     return disposal;

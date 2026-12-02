@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import type { AttachLauncher } from "./attach-launcher.js";
 import type { AuthObservation, AuthRequest } from "./auth-profile.js";
 import { createChildSessionRegistry } from "./child-session-registry.js";
+import type { ChildSessionRegistry } from "./child-session.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import type { Logger } from "./logger.js";
 import type { MutationResult } from "./mutation-result.js";
@@ -110,13 +111,12 @@ export function createGuardedAdapters(input: {
   readonly completionTimeoutMs: number;
   readonly completionPollMs: number;
   readonly maxPanes: number;
+  readonly registry: ChildSessionRegistry;
   readonly isStopped: () => boolean;
 }) {
   const { runtime, herdr, auth } = input;
   const generation = runtime.owner.generation;
   const splits = new Map<string, MutationResult<TypedMutationEvidence>>();
-  /** New panes whose attach failed and that cannot safely be closed; they still occupy capacity. */
-  const isolated = new Set<string>();
 
   const herdrClient: HerdrClient = {
     async getPane(paneId) {
@@ -131,7 +131,11 @@ export function createGuardedAdapters(input: {
       if (request.env && Object.keys(request.env).length > 0) return null;
       if (request.command !== undefined) return null;
       if (request.direction !== "right" && request.direction !== "down") return null;
-      if (isolated.size >= input.maxPanes) return null;
+      if (
+        !input.registry.hasPaneCapacityReservation() ||
+        input.registry.paneCapacityCount() > input.maxPanes
+      )
+        return null;
       const result = await runtime.guarded.executeAttachSplit(
         {
           kind: "split",
@@ -144,6 +148,7 @@ export function createGuardedAdapters(input: {
         },
         auth,
       );
+      if (result.status === "unknown") input.registry.retainUnknownPaneCapacity();
       if (result.status !== "applied" || result.value.kind !== "split" || !result.value.pane)
         return null;
       splits.set(result.value.pane.pane_id, result);
@@ -168,7 +173,7 @@ export function createGuardedAdapters(input: {
       const result = await runtime.guarded.execute({ kind: "close", paneId, generation });
       if (result.status !== "applied") return false;
       runtime.retire(paneId);
-      isolated.delete(paneId);
+      input.registry.releasePaneCapacity(paneId);
       return true;
     },
   };
@@ -183,7 +188,6 @@ export function createGuardedAdapters(input: {
       const fail = (): false => {
         // Revoke the launch so a late child cannot complete; the pane is left as is.
         runtime.retire(paneId);
-        isolated.add(paneId);
         return false;
       };
       try {
@@ -279,6 +283,7 @@ export function createNativeManagement(
       client: options.ctx.client,
       workspaceID: location.workspaceID ?? null,
       maxPanes: options.config.maxPanes,
+      registry,
       auth,
       completionTimeoutMs: options.completionTimeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS,
       completionPollMs: options.completionPollMs ?? DEFAULT_COMPLETION_POLL_MS,

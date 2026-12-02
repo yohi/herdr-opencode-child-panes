@@ -5,8 +5,9 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTypedHerdrClient } from "../src/herdr-client.js";
 import { acquireGuard } from "../src/ownership-guard.js";
-import { encodePassiveTarget } from "../src/passive-target.js";
+import { buildPassiveTargetCommand, encodePassiveTarget } from "../src/passive-target.js";
 import { rootEvidenceSocketPath } from "../src/root-evidence.js";
+import { checkStartupAuthority } from "../src/root-launch.js";
 import type { RootRuntime } from "../src/root-runtime.js";
 import { setupTui } from "../src/tui-plugin.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
@@ -56,6 +57,13 @@ async function host() {
     ],
   ]);
   const stores = new Map<string, object>();
+  let failNextStatusWrite = false;
+  let statusFailureCount = 0;
+  let statusWriteCount = 0;
+  let statusBlockAt: number | undefined;
+  let statusBlockStarted: (() => void) | undefined;
+  let releaseStatusBlock: (() => void) | undefined;
+  let statusBlock: Promise<void> | undefined;
   const storage = {
     store<Value extends object>(key: string, options: { initial: Value }) {
       if (!stores.has(key)) stores.set(key, structuredClone(options.initial));
@@ -63,6 +71,18 @@ async function host() {
       return [
         state,
         async (update: (draft: Value) => void) => {
+          if (key.endsWith("-status")) {
+            statusWriteCount += 1;
+            if (statusWriteCount === statusBlockAt) {
+              statusBlockStarted?.();
+              await statusBlock;
+            }
+            if (failNextStatusWrite) {
+              failNextStatusWrite = false;
+              statusFailureCount += 1;
+              throw new Error("status storage unavailable");
+            }
+          }
           update(state);
         },
       ] as const;
@@ -122,7 +142,42 @@ async function host() {
     HERDR_SESSION: "fixture",
     HERDR_SOCKET_PATH: "/tmp/herdr-test.sock",
   };
-  return { home, rootId, sessions, herdr, context, env, panes, stores };
+  return {
+    home,
+    rootId,
+    sessions,
+    herdr,
+    context,
+    env,
+    panes,
+    stores,
+    statusWriteCount: () => statusWriteCount,
+    statusFailureCount: () => statusFailureCount,
+    failNextStatusWrite: () => {
+      failNextStatusWrite = true;
+    },
+    blockStatusWriteAt: (writeNumber: number) => {
+      let started!: () => void;
+      let release!: () => void;
+      const startedPromise = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      statusBlock = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      statusBlockAt = writeNumber;
+      statusBlockStarted = started;
+      releaseStatusBlock = release;
+      return {
+        started: startedPromise,
+        release: () => releaseStatusBlock?.(),
+      };
+    },
+    statusValue: () => {
+      const entry = [...stores.entries()].find(([key]) => key.endsWith("-status"));
+      return entry ? (entry[1] as { value?: unknown }).value : undefined;
+    },
+  };
 }
 
 async function startRoot(h: Awaited<ReturnType<typeof host>>, extra: Record<string, unknown> = {}) {
@@ -143,6 +198,21 @@ async function startRoot(h: Awaited<ReturnType<typeof host>>, extra: Record<stri
   });
   if (cleanup) cleanups.push(cleanup);
   return { root, cleanup, runtimes, startManagement, cleanupSpy };
+}
+
+async function issueRootLaunch(runtime: RootRuntime) {
+  const split = await runtime.guarded.executeAttachSplit(
+    { kind: "split", paneId: "root", generation: runtime.owner.generation },
+    fixtureAuth(runtime.owner),
+  );
+  if (split.status !== "applied") throw new Error("split was not applied");
+  const target = await runtime.issueLaunch(
+    split,
+    { sessionId: "child", incarnation: 20, location: { directory: "/work", workspaceID: null } },
+    "gen-1",
+  );
+  if (!target) throw new Error("launch was not issued");
+  return target;
 }
 
 async function socketExists(rootSessionId: string, generation: string): Promise<boolean> {
@@ -242,6 +312,22 @@ describe("Root Native TUI wiring", () => {
     await second.cleanup?.();
   });
 
+  it("keeps takeover fail-closed after normal dispose leaves a child pane unresolved", async () => {
+    const h = await host();
+    const first = await startRoot(h);
+    const oldRuntime = first.runtimes[0];
+    const target = await issueRootLaunch(oldRuntime);
+
+    await first.cleanup?.();
+
+    await expect(lstat(oldRuntime.owner.markerPath)).resolves.toBeDefined();
+    expect(h.panes[target.pane.paneId]).toBeDefined();
+    const second = await startRoot(h);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(second.startManagement).not.toHaveBeenCalled();
+    await second.cleanup?.();
+  });
+
   it("denies a second owner for the same root", async () => {
     const h = await host();
     const first = await startRoot(h);
@@ -290,10 +376,69 @@ describe("Root Native TUI wiring", () => {
     expect(await lockFree(h)).toBe(true);
     await cleanup?.();
   });
+
+  it("revokes launch evidence and cached startup authority when a pane is retired", async () => {
+    const h = await host();
+    const { runtimes } = await startRoot(h);
+    const runtime = runtimes[0];
+    const target = await issueRootLaunch(runtime);
+    const authority = await runtime.registry.startupAuthority(target.launchId);
+    const command = buildPassiveTargetCommand(target);
+    expect(authority).toBeDefined();
+    expect(command).toBeDefined();
+    if (!authority || !command) throw new Error("startup authority unavailable");
+    const request = {
+      kind: "run",
+      paneId: target.pane.paneId,
+      generation: runtime.owner.generation,
+      command,
+    };
+    expect(
+      checkStartupAuthority(runtime.owner, authority, request, "fixture-approved"),
+    ).toBeDefined();
+
+    runtime.retire(target.pane.paneId);
+
+    expect(await runtime.registry.launchEvidence(target.launchId)).toBeUndefined();
+    expect(await runtime.registry.startupAuthority(target.launchId)).toBeUndefined();
+    expect(
+      checkStartupAuthority(runtime.owner, authority, request, "fixture-approved"),
+    ).toBeUndefined();
+  });
+
+  it("revokes cached startup authority when the Root runtime stops", async () => {
+    const h = await host();
+    const { cleanup, runtimes } = await startRoot(h);
+    const runtime = runtimes[0];
+    const target = await issueRootLaunch(runtime);
+    const authority = await runtime.registry.startupAuthority(target.launchId);
+    const command = buildPassiveTargetCommand(target);
+    expect(authority).toBeDefined();
+    expect(command).toBeDefined();
+    if (!authority || !command) throw new Error("startup authority unavailable");
+    const request = {
+      kind: "run",
+      paneId: target.pane.paneId,
+      generation: runtime.owner.generation,
+      command,
+    };
+
+    await cleanup?.();
+
+    expect(
+      checkStartupAuthority(runtime.owner, authority, request, "fixture-approved"),
+    ).toBeUndefined();
+  });
 });
 
 async function attachChild(
-  options: { marker?: string; mutate?: (encoded: string) => string } = {},
+  options: {
+    marker?: string;
+    mutate?: (encoded: string) => string;
+    failInitialStatusWrite?: boolean;
+    blockStatusWriteAt?: number;
+    heartbeatMs?: number;
+  } = {},
 ) {
   const h = await host();
   const { root, runtimes } = await startRoot(h);
@@ -322,16 +467,21 @@ async function attachChild(
     HERDR_CHILD_PANES_PASSIVE: options.marker ?? "1",
     HERDR_CHILD_PANES_TARGET: encoded,
   };
+  const blockedStatusWrite =
+    options.blockStatusWriteAt === undefined
+      ? undefined
+      : h.blockStatusWriteAt(options.blockStatusWriteAt);
+  if (options.failInitialStatusWrite) h.failNextStatusWrite();
   const childManagement = vi.fn(() => undefined);
   const cleanup = await setupTui(childHost.ctx, {
     env: childEnv,
     herdr: h.herdr,
     pollMs: 20,
-    heartbeatMs: 20,
+    heartbeatMs: options.heartbeatMs ?? 20,
     startManagement: childManagement,
   });
   if (cleanup) cleanups.push(cleanup);
-  return { h, root, runtime, target, childHost, childManagement, cleanup };
+  return { h, root, runtime, target, childHost, childManagement, cleanup, blockedStatusWrite };
 }
 
 describe("Passive child Native TUI wiring", () => {
@@ -430,5 +580,43 @@ describe("Passive child Native TUI wiring", () => {
     });
     await cleanup?.();
     expect(await runtime.childEvidence("child-pane")).toBeUndefined();
+  });
+
+  it("does not start a heartbeat after the first status publication fails", async () => {
+    const { h, runtime, target, cleanup } = await attachChild({
+      failInitialStatusWrite: true,
+      heartbeatMs: 200,
+    });
+    await vi.waitFor(() => expect(h.statusFailureCount()).toBe(1), {
+      interval: 1,
+      timeout: 1_000,
+    });
+    expect(h.statusWriteCount()).toBe(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    expect(h.statusWriteCount()).toBe(2);
+    expect(await runtime.childEvidence(target.pane.paneId)).toBeUndefined();
+    await cleanup?.();
+  });
+
+  it("waits for an in-flight heartbeat before clearing status on dispose", async () => {
+    const { h, cleanup, blockedStatusWrite } = await attachChild({ blockStatusWriteAt: 2 });
+    await blockedStatusWrite?.started;
+
+    let disposed = false;
+    const disposal = Promise.resolve(cleanup?.()).then(() => {
+      disposed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(disposed).toBe(false);
+
+    blockedStatusWrite?.release();
+    await disposal;
+    const writesAfterDispose = h.statusWriteCount();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(h.statusValue()).toBeNull();
+    expect(h.statusWriteCount()).toBe(writesAfterDispose);
   });
 });

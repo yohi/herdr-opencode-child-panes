@@ -192,6 +192,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   function finalizeSuccessfulClose(sessionId: string, childPaneId?: string): boolean {
     if (childPaneId !== undefined) {
       removeChildPaneId(childPaneId);
+      registry.releasePaneCapacity(childPaneId);
     }
     registry.clearPaneId(sessionId);
     const current = registry.get(sessionId);
@@ -211,10 +212,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     if (spawnReservations.has(sessionId)) {
       return true;
     }
-    const paneCount = registry
-      .listActive()
-      .filter((session) => session.paneId !== undefined).length;
-    if (paneCount + spawnReservations.size >= config.maxPanes) {
+    if (!registry.reservePaneCapacity(sessionId, config.maxPanes)) {
       if (kind === "reopen") {
         logger.warn("Reopen deferred because capacity was full", { sessionId });
         return false;
@@ -266,6 +264,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       fail(sessionId, "split_failed");
       return;
     }
+    registry.trackPaneCapacity(sessionId, newPaneId);
 
     // Deletion can arrive while splitPane is in flight. The new pane is the
     // only resource created by this operation, so close it without attaching.
@@ -283,7 +282,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     if (!attached) {
       // Only the freshly created pane may be rolled back; the child session
       // itself is never touched.
-      await herdrClient.closePane(newPaneId);
+      if (await herdrClient.closePane(newPaneId)) {
+        registry.releasePaneCapacity(newPaneId);
+      }
       fail(sessionId, "attach_failed");
       return;
     }
@@ -334,6 +335,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     }
     if (!registry.transitionTo(session.sessionId, "spawning")) {
       spawnReservations.delete(session.sessionId);
+      registry.releasePaneCapacityReservation(session.sessionId);
       return Promise.resolve();
     }
 
@@ -352,6 +354,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       })
       .finally(() => {
         spawnReservations.delete(session.sessionId);
+        registry.releasePaneCapacityReservation(session.sessionId);
       })
       .catch((error: unknown) => {
         if (!taskStarted && kind === "reopen") {
