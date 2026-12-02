@@ -9,6 +9,7 @@ import { type RootObservation, acquireGuard } from "../src/ownership-guard.js";
 import * as passive from "../src/passive-attach.js";
 import * as boundary from "../src/root-observer.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
+import { createPassiveTargetFixture } from "../test-support/passive-target-fixture.js";
 
 vi.mock("../src/auth-catalog.js", async (original) => {
   const actual = await original<typeof import("../src/auth-catalog.js")>();
@@ -26,29 +27,7 @@ vi.mock("node:os", async (original) => {
 });
 
 const now = 1_700_000_000_000;
-const target = {
-  version: 1,
-  launchId: "launch-id",
-  launchGeneration: "launch-generation",
-  ownerGeneration: "owner-generation",
-  issuedAt: now,
-  expiresAt: now + 10_000,
-  server: { pid: 42, version: "2.3.2", canonicalUrl: "http://127.0.0.1:3000/" },
-  root: { sessionId: "root", incarnation: 10 },
-  child: {
-    sessionId: "child",
-    incarnation: 20,
-    location: { directory: "/workspace/it's $(not-a-command)", workspaceID: null },
-  },
-  pane: {
-    paneId: "pane",
-    terminalId: "terminal",
-    herdrSession: "session",
-    socketPath: "/run/herdr.sock",
-    workspaceId: "herdr-workspace",
-    tabId: "tab",
-  },
-};
+const target = createPassiveTargetFixture(now, "/workspace/it's $(not-a-command)");
 
 describe("non-secret passive target input", () => {
   it("accepts an exact, unexpired binding", () => {

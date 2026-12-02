@@ -1,31 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createPassiveStorageChannel } from "../src/passive-channel.js";
+import { createPassiveTargetFixture } from "../test-support/passive-target-fixture.js";
 
 const launchId = "launch-id";
 const now = Date.now();
-const target = {
-  version: 1,
-  launchId,
-  launchGeneration: "launch-generation",
-  ownerGeneration: "owner-generation",
-  issuedAt: now,
-  expiresAt: now + 10_000,
-  server: { pid: 42, version: "2.3.2", canonicalUrl: "http://127.0.0.1:3000/" },
-  root: { sessionId: "root", incarnation: 10 },
-  child: {
-    sessionId: "child",
-    incarnation: 20,
-    location: { directory: "/workspace", workspaceID: null },
-  },
-  pane: {
-    paneId: "pane",
-    terminalId: "terminal",
-    herdrSession: "session",
-    socketPath: "/run/herdr.sock",
-    workspaceId: "herdr-workspace",
-    tabId: "tab",
-  },
-};
+const target = createPassiveTargetFixture(now, "/workspace");
 
 describe("passive storage channel", () => {
   it("returns undefined when the stored snapshot cannot be structured-cloned", async () => {
