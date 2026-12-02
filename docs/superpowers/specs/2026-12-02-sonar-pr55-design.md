@@ -25,8 +25,9 @@ failure.
 ## Design
 
 Use an explicit stable string comparator for exact object-key checks, reduce
-`observe` complexity by extracting behavior-preserving checks, use
-`structuredClone` for storage snapshots, and adopt the indicated optional
-chaining/code-point APIs. Keep validation, ordering checks, and promise
-contracts unchanged. Add or adjust regression coverage only where needed to
-protect the existing behavior.
+`observe` complexity by extracting behavior-preserving checks, and use
+`isJsonSnapshotable` followed by a `JSON.stringify`/`JSON.parse` round trip for
+storage snapshots. Reject values that cannot be represented as JSON and return
+`undefined` on snapshot failure. Adopt the indicated optional chaining/code-point
+APIs. Keep validation, ordering checks, and promise contracts unchanged. Add or
+adjust regression coverage only where needed to protect the existing behavior.
