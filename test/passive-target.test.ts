@@ -34,6 +34,16 @@ describe("non-secret passive target input", () => {
     expect(boundary.decodePassiveTarget(JSON.stringify(target), now)).toEqual(target);
   });
 
+  it("starts the packaged child launcher without CLI session flags or credentials", () => {
+    const command = boundary.buildPassiveTargetCommand(
+      createPassiveTargetFixture(Date.now(), "/workspace/child"),
+    );
+    expect(command).toContain("passive-launcher.js");
+    expect(command).not.toMatch(/\sopencode\s/);
+    expect(command).not.toContain("--session");
+    expect(command).not.toMatch(/OPENCODE_(?:SERVER_)?PASSWORD/);
+  });
+
   it("accepts supplementary-plane identity characters", () => {
     const unicodeTarget = { ...target, launchId: "launch-😀" };
     expect(boundary.decodePassiveTarget(JSON.stringify(unicodeTarget), now)).toEqual(unicodeTarget);
@@ -541,7 +551,7 @@ it.skipIf(process.platform !== "linux")(
       ).toBeUndefined();
       const command = boundary.buildPassiveTargetCommand(first);
       expect(command).toBeDefined();
-      const script = `opencode() { printf '%s' "$HERDR_CHILD_PANES_TARGET"; }; ${command ?? "false"}`;
+      const script = `node() { printf '%s' "$HERDR_CHILD_PANES_TARGET"; }; ${command ?? "false"}`;
       expect(execFileSync("sh", ["-c", script], { encoding: "utf8" })).toBe(encoded);
       let urlReads = 0;
       const changing = {

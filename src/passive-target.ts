@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { isVerifiedGuardedSplit } from "./guarded-herdr-client.js";
 import type { TypedMutationEvidence } from "./herdr-client.js";
@@ -65,6 +66,7 @@ const targetSchema = z.strictObject({
     tabId: identity,
   }),
 });
+const passiveLauncherPath = fileURLToPath(new URL("./passive-launcher.js", import.meta.url));
 
 export type PassiveTarget = z.infer<typeof targetSchema>;
 type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
@@ -191,5 +193,5 @@ export function buildPassiveTargetCommand(target: PassiveTarget): string | undef
   if (!encoded) return;
   const captured = decodePassiveTarget(encoded);
   if (!captured) return;
-  return `HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET=${quoteShell(encoded)} opencode ${quoteShell(captured.child.location.directory)} --server ${quoteShell(captured.server.canonicalUrl)}`;
+  return `HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET=${quoteShell(encoded)} node ${quoteShell(passiveLauncherPath)}`;
 }

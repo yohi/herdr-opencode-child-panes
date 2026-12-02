@@ -8,13 +8,24 @@ export interface AuthPolicy {
   readonly herdrVersion: string;
   readonly protocolVersion: number;
   readonly credentialRequired: boolean;
+  readonly defaultEnabled?: boolean;
   readonly evidence: string;
 }
 
 // Product policy is fixed in code, not supplied by configuration or the caller.
 const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
-  "socket-password": Object.freeze({
+  "candidate-a-local-service": Object.freeze({
     verification: "UNVERIFIED",
+    adoption: "APPROVED",
+    opencodeVersion: "2.3.2",
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credentialRequired: true,
+    defaultEnabled: false,
+    evidence: "candidate-a-product-integration-incomplete",
+  }),
+  "socket-password": Object.freeze({
+    verification: "REJECTED",
     adoption: "NOT_APPROVED",
     opencodeVersion: "2.3.2",
     herdrVersion: "0.9.4",
