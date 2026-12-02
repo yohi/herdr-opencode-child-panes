@@ -51,7 +51,7 @@
 - [x] Add regressions for retirement while `issueLaunch()` is in flight and for failure of the initial evidence pulse.
 - [x] Run `npx vitest run test/native-management.test.ts`; confirm the new regressions fail for the intended launch races.
 - [x] Record per-pane retirement through issuance; revoke retired targets and prevent startup authority; make `track()` report initial pulse success and undo launch/local tracking on failure.
-- [x] Re-run the focused tests. Commit this task after recording the completed verification.
+- [x] Re-run the focused tests and commit this task.
 
 ### Task 3: Process timeout and TUI poll scheduling
 
@@ -61,10 +61,10 @@
 - Test: `test/run-command.test.ts`
 - Test: `test/tui-plugin.test.ts`
 
-- [ ] Add a child-process regression where a descendant keeps stdout/stderr open after the direct process is killed, plus a slow-poll regression proving ticks are not queued.
-- [ ] Run `npx vitest run test/run-command.test.ts test/tui-plugin.test.ts`; confirm the new regressions fail for the intended timeout/scheduling issues.
-- [ ] Detach or terminate inherited pipes on timeout and gate polling so an active step is not enqueued repeatedly; preserve cleanup waiting for active work.
-- [ ] Re-run focused tests and commit this task.
+- [x] Add a child-process regression where a descendant keeps stdout/stderr open after the direct process is killed, plus a slow-poll regression proving ticks are not queued.
+- [x] Run `npx vitest run test/run-command.test.ts test/tui-plugin.test.ts`; confirm the new regressions fail for the intended timeout/scheduling issues.
+- [x] Kill the process group where supported, close inherited output pipes on timeout, and gate polling so an active step is not enqueued repeatedly; preserve cleanup waiting for active work.
+- [x] Re-run focused tests. Commit this task after recording the completed verification.
 
 ### Task 4: Public compatibility and test coverage
 

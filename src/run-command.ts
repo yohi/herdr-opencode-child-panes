@@ -24,10 +24,26 @@ export function runCommand(
       clearTimeout(timer);
       action();
     };
-    const child = spawn(command, [...argv], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, [...argv], {
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
     const timer = setTimeout(() => {
       killed = true;
-      child.kill("SIGKILL");
+      let groupSignalled = false;
+      if (process.platform !== "win32" && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          groupSignalled = true;
+        } catch {
+          /* The process may have exited between the timeout and the signal. */
+        }
+      }
+      if (!groupSignalled) child.kill("SIGKILL");
+      // Descendants may have inherited these descriptors. Do not let them keep
+      // this command's result pending after the direct child has timed out.
+      child.stdout.destroy();
+      child.stderr.destroy();
     }, timeoutMs);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {

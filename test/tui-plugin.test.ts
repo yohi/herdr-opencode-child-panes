@@ -259,6 +259,74 @@ describe("Root Native TUI wiring", () => {
     await cleanup?.();
   });
 
+  it("skips overlapping Root poll ticks and still waits for the active poll on dispose", async () => {
+    const h = await host();
+    const { cleanup, runtimes } = await startRoot(h, { pollMs: 100 });
+    const runtime = runtimes[0];
+    const originalValidate = runtime.owner.validate.bind(runtime.owner);
+    type Gate = {
+      readonly started: Promise<void>;
+      readonly blocked: Promise<void>;
+      readonly signalStarted: () => void;
+      readonly release: () => void;
+    };
+    const createGate = (onStart: () => void = () => {}): Gate => {
+      let signalStarted!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return {
+        started,
+        blocked,
+        signalStarted: () => {
+          signalStarted();
+          onStart();
+        },
+        release: () => release(),
+      };
+    };
+    let nextGate: Gate | undefined = createGate();
+    const validation = vi.spyOn(runtime.owner, "validate").mockImplementation(async (...args) => {
+      const gate = nextGate;
+      if (gate) {
+        nextGate = undefined;
+        gate.signalStarted();
+        await gate.blocked;
+      }
+      return originalValidate(...args);
+    });
+
+    const first = nextGate;
+    if (!first) throw new Error("validation gate unavailable");
+    await first.started;
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    first.release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(validation.mock.calls.length).toBeLessThanOrEqual(2);
+
+    let secondStarted = false;
+    const second = createGate(() => {
+      secondStarted = true;
+    });
+    nextGate = second;
+    await vi.waitFor(() => expect(secondStarted).toBe(true), {
+      interval: 1,
+      timeout: 250,
+    });
+    let disposed = false;
+    const disposal = Promise.resolve(cleanup?.()).then(() => {
+      disposed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(disposed).toBe(false);
+    second.release();
+    await disposal;
+  });
+
   it("does not start management or hold locks without host prerequisites", async () => {
     const h = await host();
     for (const env of [

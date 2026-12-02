@@ -32,6 +32,19 @@ describe("runCommand", () => {
     await expect(runCommand(bin, args, 100)).rejects.toMatchObject({ killed: true });
   });
 
+  it("settles on timeout when a descendant inherits the output pipes", async () => {
+    const [bin, args] = node(`
+      const { spawn } = require("node:child_process");
+      spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], {
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      setTimeout(() => {}, 60000);
+    `);
+    const startedAt = Date.now();
+    await expect(runCommand(bin, args, 300)).rejects.toMatchObject({ killed: true });
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
   it("rejects a missing executable with its spawn error code", async () => {
     await expect(runCommand("/nonexistent/herdr-binary", [], 1_000)).rejects.toMatchObject({
       code: "ENOENT",

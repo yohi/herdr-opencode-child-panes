@@ -151,7 +151,7 @@ async function setupRoot(
   let orphan: { release(): Promise<boolean> } | undefined;
   let nextAttempt = 0;
   let disposed = false;
-  let running: Promise<void> = Promise.resolve();
+  let running: Promise<void> | undefined;
 
   /** Returns true once the owner lock is really released. */
   async function stop(root: ActiveRoot): Promise<boolean> {
@@ -215,8 +215,13 @@ async function setupRoot(
   }
 
   const tick = () => {
-    running = running.then(step);
-    return running;
+    if (running) return running;
+    const task = step();
+    const current = task.finally(() => {
+      if (running === current) running = undefined;
+    });
+    running = current;
+    return current;
   };
   await tick();
   const timer = setInterval(() => void tick(), deps.pollMs ?? DEFAULT_POLL_MS);
@@ -226,7 +231,7 @@ async function setupRoot(
     disposal ??= (async () => {
       disposed = true;
       clearInterval(timer);
-      await running.catch(() => undefined);
+      await running?.catch(() => undefined);
       const pending = [closing, active].filter((root): root is ActiveRoot => root !== undefined);
       closing = undefined;
       active = undefined;
