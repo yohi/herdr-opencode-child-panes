@@ -70,6 +70,36 @@ describe("passive management boundary", () => {
   );
 
   it.skipIf(process.platform !== "linux")(
+    "returns the owner when startManagement fails while a request is in flight",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "passive-management-pending-"));
+      let ownerFromCallback: Awaited<ReturnType<typeof acquireGuard>> | undefined;
+      try {
+        const manager = boundary.createPassiveManagement({});
+        const result = await manager.start(
+          { observe: async () => root, recoveryHome: dir },
+          async (owner) => {
+            ownerFromCallback = owner;
+            expect(await owner.begin()).toBe(true);
+            throw new Error("startup failed after starting a guarded request");
+          },
+        );
+
+        expect(result).toBe(ownerFromCallback);
+        expect(await result?.release()).toBe(false);
+        result?.finishKnown();
+        expect(await result?.release()).toBe(true);
+      } finally {
+        if (ownerFromCallback) {
+          ownerFromCallback.finishUnknown();
+          await ownerFromCallback.release();
+        }
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
     "does not take the owner lock for a passive child",
     async () => {
       const dir = await mkdtemp(join(tmpdir(), "passive-lock-"));

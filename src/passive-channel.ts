@@ -9,6 +9,22 @@ export interface LaunchPulse {
   readonly expiresAt: number;
 }
 
+function isJsonSnapshotable(value: unknown, ancestors = new Set<object>()): boolean {
+  if (
+    value === undefined ||
+    typeof value === "function" ||
+    typeof value === "symbol" ||
+    typeof value === "bigint"
+  )
+    return false;
+  if (typeof value !== "object" || value === null) return true;
+  if (ancestors.has(value)) return false;
+  ancestors.add(value);
+  const valid = Object.values(value).every((item) => isJsonSnapshotable(item, ancestors));
+  ancestors.delete(value);
+  return valid;
+}
+
 /** Non-secret live-synced JSON only; this storage is never used for exclusion. */
 export function createPassiveStorageChannel(
   storage: Pick<Plugin.Context["storage"], "store">,
@@ -23,7 +39,10 @@ export function createPassiveStorageChannel(
     return {
       read(): Promise<unknown> {
         try {
-          return Promise.resolve(structuredClone(state.value));
+          const value = state.value;
+          if (!isJsonSnapshotable(value)) return Promise.resolve(undefined);
+          const snapshot = JSON.stringify(value);
+          return Promise.resolve(snapshot === undefined ? undefined : JSON.parse(snapshot));
         } catch {
           return Promise.resolve(undefined);
         }

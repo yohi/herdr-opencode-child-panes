@@ -6,6 +6,7 @@ import {
   type PassiveTarget,
   correlatePassiveTarget,
   decodePassiveTarget,
+  decodePassiveTargetShape,
 } from "./passive-target.js";
 
 type Context = Plugin.Context;
@@ -109,8 +110,14 @@ async function observe(
   function matches(evidence: PassiveTarget | undefined): boolean {
     if (!evidence) return false;
     if (!active) return Boolean(correlatePassiveTarget(input.encoded, evidence));
-    const bound = JSON.stringify(target);
-    return input.encoded === bound && JSON.stringify(evidence) === bound;
+    try {
+      const handoff = decodePassiveTargetShape(input.encoded);
+      const independent = decodePassiveTargetShape(JSON.stringify(evidence));
+      const bound = JSON.stringify(target);
+      return JSON.stringify(handoff) === bound && JSON.stringify(independent) === bound;
+    } catch {
+      return false;
+    }
   }
   const evidence = await input.launchEvidence();
   requireCondition(matches(evidence), "launch-invalid");

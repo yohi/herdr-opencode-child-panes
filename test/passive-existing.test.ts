@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as boundary from "../src/passive-attach.js";
+import { observeActiveTarget } from "../src/passive-existing.js";
 
 const fixture = vi.hoisted(() => ({ home: "" }));
 vi.mock("node:os", async (original) => {
@@ -260,6 +261,20 @@ describe("existing-only passive attachment", () => {
       return info();
     });
     expect((await boundary.showExistingPassiveSession(args)).status).toBe("attached");
+  });
+
+  it("validates and compares the parsed handoff during active observation", async () => {
+    const { args, target } = setup();
+    const reordered = Object.fromEntries(Object.entries(target).reverse());
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(target.expiresAt + 1);
+      await expect(
+        observeActiveTarget({ ...args, encoded: JSON.stringify(reordered) }, target),
+      ).resolves.toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects revoked launch evidence immediately before navigation", async () => {

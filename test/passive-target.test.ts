@@ -60,6 +60,11 @@ describe("non-secret passive target input", () => {
     expect(boundary.decodePassiveTarget(JSON.stringify(unicodeTarget), now)).toEqual(unicodeTarget);
   });
 
+  it("accepts C1 identity characters while rejecting ASCII controls", () => {
+    const c1Target = { ...target, launchId: "launch-\u0080" };
+    expect(boundary.decodePassiveTarget(JSON.stringify(c1Target), now)).toEqual(c1Target);
+  });
+
   it("rejects control characters in identity fields", () => {
     const invalidTarget = { ...target, launchId: "launch-\u0001" };
     expect(boundary.decodePassiveTarget(JSON.stringify(invalidTarget), now)).toBeUndefined();
@@ -68,12 +73,19 @@ describe("non-secret passive target input", () => {
   it("rejects an unserializable correlation reference without throwing", () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
-    expect(() =>
-      boundary.correlatePassiveTarget(JSON.stringify(target), circular as never),
-    ).not.toThrow();
-    expect(
-      boundary.correlatePassiveTarget(JSON.stringify(target), circular as never),
-    ).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(now);
+      expect(boundary.correlatePassiveTarget(JSON.stringify(target), target)).toEqual(target);
+      expect(() =>
+        boundary.correlatePassiveTarget(JSON.stringify(target), circular as never),
+      ).not.toThrow();
+      expect(
+        boundary.correlatePassiveTarget(JSON.stringify(target), circular as never),
+      ).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -113,65 +125,81 @@ it.skipIf(process.platform !== "linux")(
       },
       passive: false,
     };
-    const owner = await acquireGuard({ observe: async () => root, recoveryHome: dir });
-    if (!owner) throw new Error("owner fixture unavailable");
-    const childPane = { pane_id: "child-pane", terminal_id: "ct", workspace_id: "w", tab_id: "t" };
-    const rootPane = { pane_id: "root", terminal_id: "rt", workspace_id: "w", tab_id: "t" };
-    let panePresent = true;
-    let splitCalls = 0;
-    const client = createTypedHerdrClient({
-      runner: async (_path, args) => {
-        if (args[1] === "get" && args[2] === "child-pane" && !panePresent)
-          throw Object.assign(new Error("missing"), {
-            code: 1,
-            stdout: JSON.stringify({
-              id: "fixture",
-              error: { code: "pane_not_found", message: "missing" },
-            }),
-          });
-        if (args[1] === "get")
-          return JSON.stringify({ result: { pane: args[2] === "root" ? rootPane : childPane } });
-        if (args[1] === "split") {
-          splitCalls++;
-          return JSON.stringify({ result: { pane: childPane } });
-        }
-        if (args[1] === "run") return "";
-        if (args[1] === "close") {
-          panePresent = false;
-          return JSON.stringify({ result: { type: "ok" } });
-        }
-        throw new Error("unexpected operation");
-      },
-    });
-    let provider: (id: string) => Promise<ChildEvidence | undefined> = async () => undefined;
-    const guarded = createTargetGuardedHerdrClient({
-      owner,
-      client,
-      childEvidence: (id) => provider(id),
-      resizeBoundary: async () => undefined,
-    });
-    const auth = fixtureAuth(owner);
-    const splitRequest = {
-      kind: "split",
-      paneId: "root",
-      generation: owner.generation,
-    } as const;
-    expect(
-      (await guarded.executeAttachSplit(splitRequest, { ...auth, profile: "socket-password" }))
-        .status,
-    ).toBe("rejected");
-    expect(splitCalls).toBe(0);
-    const split = await guarded.executeAttachSplit(splitRequest, auth);
-    const child = {
-      sessionId: "child",
-      incarnation: 20,
-      location: { directory: "/tmp/it's $(false)", workspaceID: null },
-    };
+    let owner: Awaited<ReturnType<typeof acquireGuard>> = undefined;
     try {
+      owner = await acquireGuard({ observe: async () => root, recoveryHome: dir });
+      if (!owner) throw new Error("owner fixture unavailable");
+      const childPane = {
+        pane_id: "child-pane",
+        terminal_id: "ct",
+        workspace_id: "w",
+        tab_id: "t",
+      };
+      const rootPane = { pane_id: "root", terminal_id: "rt", workspace_id: "w", tab_id: "t" };
+      let panePresent = true;
+      let splitCalls = 0;
+      const client = createTypedHerdrClient({
+        runner: async (_path, args) => {
+          if (args[1] === "get" && args[2] === "child-pane" && !panePresent)
+            throw Object.assign(new Error("missing"), {
+              code: 1,
+              stdout: JSON.stringify({
+                id: "fixture",
+                error: { code: "pane_not_found", message: "missing" },
+              }),
+            });
+          if (args[1] === "get")
+            return JSON.stringify({ result: { pane: args[2] === "root" ? rootPane : childPane } });
+          if (args[1] === "split") {
+            splitCalls++;
+            return JSON.stringify({ result: { pane: childPane } });
+          }
+          if (args[1] === "run") return "";
+          if (args[1] === "close") {
+            panePresent = false;
+            return JSON.stringify({ result: { type: "ok" } });
+          }
+          throw new Error("unexpected operation");
+        },
+      });
+      let provider: (id: string) => Promise<ChildEvidence | undefined> = async () => undefined;
+      const guarded = createTargetGuardedHerdrClient({
+        owner,
+        client,
+        childEvidence: (id) => provider(id),
+        resizeBoundary: async () => undefined,
+      });
+      const auth = fixtureAuth(owner);
+      const splitRequest = {
+        kind: "split",
+        paneId: "root",
+        generation: owner.generation,
+      } as const;
+      expect(
+        (await guarded.executeAttachSplit(splitRequest, { ...auth, profile: "socket-password" }))
+          .status,
+      ).toBe("rejected");
+      expect(splitCalls).toBe(0);
+      const split = await guarded.executeAttachSplit(splitRequest, auth);
+      const child = {
+        sessionId: "child",
+        incarnation: 20,
+        location: { directory: "/tmp/it's $(false)", workspaceID: null },
+      };
       const registry = boundary.createRootLaunchRegistry(owner);
       const issued = await registry.issue(split, child, "registered-generation");
       expect(issued).toBeDefined();
       if (!issued) throw new Error("missing issued target");
+      let clock = Date.now();
+      const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+      try {
+        const pulseWrite = registry.publishEvidence(issued.launchId, async (pulse) => {
+          clock = pulse.expiresAt + 1;
+        });
+        expect(await pulseWrite).toBe(false);
+      } finally {
+        clockSpy.mockRestore();
+      }
       const stores = new Map<string, object>();
       const storage = {
         store<Value extends object>(key: string, options: { initial: Value }) {
@@ -563,7 +591,7 @@ it.skipIf(process.platform !== "linux")(
       );
       expect(await boundary.issuePassiveTarget(owner, split, child, "launch-gen")).toBeUndefined();
     } finally {
-      await owner.release();
+      await owner?.release();
       await rm(dir, { recursive: true, force: true });
     }
   },

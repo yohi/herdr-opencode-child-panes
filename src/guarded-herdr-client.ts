@@ -63,6 +63,12 @@ export function createGuardedHerdrClient(deps: {
 
 type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
 type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+function sameChildIdentity(left: ChildEvidence | undefined, right: ChildEvidence): boolean {
+  if (!left) return false;
+  const { expiresAt: _leftExpiry, ...leftIdentity } = left;
+  const { expiresAt: _rightExpiry, ...rightIdentity } = right;
+  return JSON.stringify(leftIdentity) === JSON.stringify(rightIdentity);
+}
 const verifiedSplits = new WeakMap<
   object,
   { readonly owner: Owner; readonly snapshot: string; readonly authProfile?: string }
@@ -280,7 +286,7 @@ export function createTargetGuardedHerdrClient(deps: {
             const fresh = proof && (await child(captured.paneId));
             if (
               !(await deps.owner.validate(captured.generation)) ||
-              (proof && JSON.stringify(fresh) !== JSON.stringify(proof)) ||
+              (proof && !sameChildIdentity(fresh, proof)) ||
               !(await targetMatches(captured.paneId, paneProof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
               !(await deps.owner.validate(captured.generation)) ||
@@ -306,8 +312,10 @@ export function createTargetGuardedHerdrClient(deps: {
             if (
               authority &&
               !consumeStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile)
-            )
+            ) {
+              settled = true;
               return { status: "rejected", reason: "startup-consumed" };
+            }
             const result = await deps.client.mutate(captured, async (evidence) => {
               if (captured.kind === "split") {
                 if (
@@ -340,7 +348,7 @@ export function createTargetGuardedHerdrClient(deps: {
               // generation and verified pane absence (B01 result contract, F-002).
               ((captured.kind !== "close" || result.status !== "applied") &&
                 proof &&
-                JSON.stringify(await child(captured.paneId)) !== JSON.stringify(proof)) ||
+                !sameChildIdentity(await child(captured.paneId), proof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
               !(await deps.owner.validate(captured.generation))
             )

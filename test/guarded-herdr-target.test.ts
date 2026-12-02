@@ -16,7 +16,7 @@ vi.mock("../src/auth-catalog.js", async (original) => {
     lookupAuthPolicy: (id: unknown) => fixturePolicy(id) ?? actual.lookupAuthPolicy(id),
   };
 });
-import { createRootLaunchRegistry } from "../src/root-launch.js";
+import { consumeStartupAuthority, createRootLaunchRegistry } from "../src/root-launch.js";
 
 const rootPane = { pane_id: "root-pane", terminal_id: "rt", workspace_id: "w", tab_id: "tab" };
 const childPane = { pane_id: "child", terminal_id: "ct", workspace_id: "w", tab_id: "tab" };
@@ -226,6 +226,68 @@ describe.skipIf(process.platform !== "linux")(
         },
       );
     });
+    it("settles a consumed startup rejection without quarantining an unsent request", async () => {
+      let consumeDuringOwnerValidation = () => {};
+      let ownerValidations = 0;
+      let armed = false;
+      await withOwner(
+        "startup-consumed-",
+        async ({ owner }) => {
+          const runner = vi.fn<Runner>(async (_path, args) => {
+            if (args[1] === "get")
+              return JSON.stringify({
+                result: { pane: args[2] === "root-pane" ? rootPane : childPane },
+              });
+            if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+            if (args[1] === "run") return "";
+            throw new Error("unexpected command");
+          });
+          const guard = createGuard(owner, runner);
+          const auth = fixtureAuth(owner);
+          const split = await guard.executeAttachSplit(splitInput(owner), auth);
+          const registry = createRootLaunchRegistry(owner);
+          const target = await registry.issue(
+            split,
+            {
+              sessionId: "child-session",
+              incarnation: 2,
+              location: { directory: "/work", workspaceID: null },
+            },
+            "launch-gen",
+          );
+          if (!target) throw new Error("target missing");
+          const authority = await registry.startupAuthority(target.launchId);
+          const command = buildPassiveTargetCommand(target);
+          if (!authority || !command) throw new Error("authority missing");
+          const request = {
+            kind: "run" as const,
+            paneId: target.pane.paneId,
+            command,
+            generation: owner.generation,
+          };
+
+          consumeDuringOwnerValidation = () => {
+            expect(consumeStartupAuthority(owner, authority, request, auth.profile)).toBe(true);
+          };
+          armed = true;
+          const result = await guard.executeStartup(request, authority, auth);
+          expect(result.status).toBe("rejected");
+          if (result.status !== "rejected") throw new Error("unexpected result");
+          expect(result.reason).toBe("startup-consumed");
+          expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(0);
+          expect(await owner.validate()).toBe(true);
+        },
+        {
+          observe: async () => {
+            if (armed && ++ownerValidations === 2) consumeDuringOwnerValidation();
+            return {
+              ...observation,
+              server: { ...observation.server, urls: ["http://127.0.0.1:3000/"] },
+            };
+          },
+        },
+      );
+    });
     it("allows only the verified root split and checks the returned child identity", async () => {
       await withOwner(
         "target-guard-",
@@ -422,6 +484,30 @@ describe.skipIf(process.platform !== "linux")(
         expiresAt = Date.now() - 1;
         expect((await guard.execute(input)).status).toBe("rejected");
         expect(runner).not.toHaveBeenCalled();
+      });
+    });
+    it("accepts a live child when heartbeat refreshes only the evidence expiry", async () => {
+      await withOwner("target-heartbeat-refresh-", async ({ owner }) => {
+        const runner = vi.fn<Runner>(async (_path, args) => {
+          if (args[1] === "get") return JSON.stringify({ result: { pane: childPane } });
+          if (args[1] === "run") return "";
+          throw new Error("unexpected command");
+        });
+        let refresh = 0;
+        const guard = createGuard(owner, runner, {
+          childEvidence: async () =>
+            makeProof(owner, { expiresAt: Date.now() + 60_000 + refresh++ }),
+        });
+
+        const result = await guard.execute({
+          kind: "run",
+          paneId: "child",
+          generation: owner.generation,
+          command: "fixture-only",
+        });
+
+        expect(result.status).toBe("applied");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
       });
     });
     it("rejects evidence that expires while the final preflight is stalled", async () => {

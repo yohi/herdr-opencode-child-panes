@@ -43,14 +43,16 @@ export function createPassiveManagement(env: Readonly<NodeJS.ProcessEnv> = proce
       if (!owner) return;
       try {
         if (!(await owner.validate())) {
-          await owner.release();
-          return;
+          return (await owner.release()) ? undefined : owner;
         }
         await startManagement(owner);
         return owner;
       } catch {
-        await owner.release();
-        return;
+        try {
+          return (await owner.release()) ? undefined : owner;
+        } catch {
+          return owner;
+        }
       }
     },
   });

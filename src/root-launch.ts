@@ -124,8 +124,9 @@ export function createRootLaunchRegistry(owner: Owner) {
         const record = (await launchEvidence(launchId)) ?? (await activeEvidence(launchId));
         if (!record) return false;
         const observedAt = Date.now();
-        await write({ target: record, observedAt, expiresAt: observedAt + 5_000 });
-        return (await owner.validate()) && owner.isAccepting();
+        const pulse = { target: record, observedAt, expiresAt: observedAt + 5_000 };
+        await write(pulse);
+        return pulse.expiresAt > Date.now() && (await owner.validate()) && owner.isAccepting();
       } catch {
         return false;
       }
