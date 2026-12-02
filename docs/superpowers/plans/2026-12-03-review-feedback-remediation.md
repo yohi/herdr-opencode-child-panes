@@ -77,10 +77,10 @@
 - Modify: `test/tui-plugin.test.ts`
 - Modify: `test/v2-plugin.test.ts`
 
-- [ ] Add a compile-time/runtime compatibility assertion for the optional deprecated `{ herdrClient }` argument to `setupV2`, and strengthen the requested test assertions/cleanup/environment isolation.
-- [ ] Run `npm run typecheck` and focused tests for the changed test files; confirm the compatibility assertion fails before the signature update.
-- [ ] Accept and ignore the optional legacy argument; keep the retired no-op behavior. Keep all test cleanup and assertions deterministic.
-- [ ] Re-run typecheck and focused tests and commit this task.
+- [x] Add a compile-time/runtime compatibility assertion for the optional deprecated `{ herdrClient }` argument to `setupV2`, and strengthen the requested test assertions/cleanup/environment isolation.
+- [x] Run `npm run typecheck` and focused tests for the changed test files; confirm the compatibility assertion fails before the signature update.
+- [x] Accept and ignore the optional legacy argument; keep the retired no-op behavior. Keep all test cleanup and assertions deterministic.
+- [x] Re-run typecheck and focused tests and commit this task.
 
 ### Task 5: Documentation and current-state comments
 

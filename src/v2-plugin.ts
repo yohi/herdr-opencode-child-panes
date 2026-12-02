@@ -20,7 +20,11 @@ export interface V2PluginContext {
  * no subscription, no Herdr call and no attach. It does not fall back to any older
  * behaviour and cannot manage panes alongside the Native plugin.
  */
-export async function setupV2(_ctx: V2PluginContext): Promise<() => Promise<void>> {
+export async function setupV2(
+  _ctx: V2PluginContext,
+  /** @deprecated Kept only for source compatibility; the retired entry ignores it. */
+  _legacy?: { readonly herdrClient?: unknown },
+): Promise<() => Promise<void>> {
   const wouldHaveActivated =
     Boolean(process.env.HERDR_ENV) &&
     Boolean(process.env.HERDR_PANE_ID?.trim()) &&

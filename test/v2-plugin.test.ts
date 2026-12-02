@@ -4,12 +4,19 @@ import type { V2Event } from "../src/v2-events.js";
 import type { V2PluginContext } from "../src/v2-plugin.js";
 
 const directory = "/project";
+const ENV_KEYS = [
+  "HERDR_ENV",
+  "HERDR_PANE_ID",
+  "HERDR_CHILD_PANES",
+  "HERDR_CHILD_PANES_SERVER_URL",
+] as const;
+const originalEnv = new Map<(typeof ENV_KEYS)[number], string | undefined>();
 
-function context(events: V2Event[] = [], serverUrl: unknown = "http://localhost:4096") {
+function context(events: V2Event[] = [], serverUrl?: unknown) {
   const subscribeSpy = vi.fn();
   const ctx: V2PluginContext = {
     location: { directory },
-    options: { serverUrl },
+    options: serverUrl === undefined ? {} : { serverUrl },
     event: {
       subscribe: (options) => {
         subscribeSpy(options);
@@ -34,18 +41,20 @@ const childEvents: V2Event[] = [
 
 describe("legacy server plugin entry (retired)", () => {
   beforeEach(() => {
+    originalEnv.clear();
+    for (const key of ENV_KEYS) originalEnv.set(key, process.env[key]);
     process.env.HERDR_ENV = "1";
     process.env.HERDR_PANE_ID = "pane-root";
     process.env.HERDR_CHILD_PANES_SERVER_URL = "http://localhost:4096";
+    Reflect.deleteProperty(process.env, "HERDR_CHILD_PANES");
   });
   afterEach(() => {
-    for (const key of [
-      "HERDR_ENV",
-      "HERDR_PANE_ID",
-      "HERDR_CHILD_PANES",
-      "HERDR_CHILD_PANES_SERVER_URL",
-    ])
-      Reflect.deleteProperty(process.env, key);
+    for (const key of ENV_KEYS) {
+      const value = originalEnv.get(key);
+      if (value === undefined) Reflect.deleteProperty(process.env, key);
+      else process.env[key] = value;
+    }
+    originalEnv.clear();
     vi.restoreAllMocks();
   });
 
@@ -58,6 +67,7 @@ describe("legacy server plugin entry (retired)", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     for (const serverUrl of ["http://localhost:4096", undefined, "file:///forbidden"]) {
       const { ctx, subscribeSpy } = context(childEvents, serverUrl);
+      if (serverUrl === undefined) expect(ctx.options).not.toHaveProperty("serverUrl");
       const cleanup = await setupV2(ctx);
       expect(subscribeSpy).not.toHaveBeenCalled();
       await cleanup();
@@ -74,6 +84,15 @@ describe("legacy server plugin entry (retired)", () => {
     expect(text).toContain("./tui");
     // The configured URL is never echoed.
     expect(text).not.toContain("localhost:4096");
+  });
+
+  it("accepts but ignores the retired herdrClient options argument", async () => {
+    const { ctx, subscribeSpy } = context(childEvents);
+    const herdrClient = { mutate: vi.fn() };
+    const cleanup = await setupV2(ctx, { herdrClient });
+    expect(subscribeSpy).not.toHaveBeenCalled();
+    expect(herdrClient.mutate).not.toHaveBeenCalled();
+    await cleanup();
   });
 
   it("stays silent when it would not have activated anyway", async () => {

@@ -43,25 +43,33 @@ describe("Candidate A passive child launch planning", () => {
 
   it("rejects before discovery when launcher admission has already been consumed", async () => {
     const discover = vi.fn(async () => endpoint);
+    const consumeLaunch = vi.fn(async () => false);
     const plan = await buildPassiveChildLaunch({
       encodedTarget,
       environment: parentEnv,
       launchEvidence: async () => target,
-      consumeLaunch: async () => false,
+      verifyPane: async () => true,
+      consumeLaunch,
       discover,
       inspect: async () => serverInfo,
     });
     expect(plan).toBeUndefined();
+    expect(consumeLaunch).toHaveBeenCalledTimes(1);
     expect(discover).not.toHaveBeenCalled();
   });
 
   it("rejects before discovery if Root evidence is revoked during admission", async () => {
     const discover = vi.fn(async () => endpoint);
+    const launchEvidence = vi.fn();
     let valid = true;
     const plan = await buildPassiveChildLaunch({
       encodedTarget,
       environment: parentEnv,
-      launchEvidence: async () => (valid ? target : undefined),
+      launchEvidence: async () => {
+        launchEvidence();
+        return valid ? target : undefined;
+      },
+      verifyPane: async () => true,
       consumeLaunch: async () => {
         valid = false;
         return true;
@@ -70,6 +78,7 @@ describe("Candidate A passive child launch planning", () => {
       inspect: async () => serverInfo,
     });
     expect(plan).toBeUndefined();
+    expect(launchEvidence).toHaveBeenCalledTimes(2);
     expect(discover).not.toHaveBeenCalled();
   });
 

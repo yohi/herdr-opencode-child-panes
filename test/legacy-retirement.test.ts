@@ -10,6 +10,7 @@ const PRODUCT_MODULES = [
   "src/tui.ts",
   "src/tui-plugin.ts",
   "src/native-management.ts",
+  "src/pane-orchestrator.ts",
   "src/root-runtime.ts",
   "src/root-evidence.ts",
   "src/v2-plugin.ts",

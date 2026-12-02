@@ -17,8 +17,15 @@ describe("OpenCode 2.3.2 TUI plugin contract", () => {
     vi.stubEnv("HERDR_ENV", "");
     vi.stubEnv("HERDR_CHILD_PANES_PASSIVE", undefined as unknown as string);
     try {
-      // No Herdr environment: nothing may touch the context, so an empty one suffices.
-      expect(await tuiPlugin.setup({} as unknown as Plugin.Context)).toBeUndefined();
+      const accesses: string[] = [];
+      const context = new Proxy({} as Plugin.Context, {
+        get(_target, property) {
+          accesses.push(String(property));
+          throw new Error(`unexpected context access: ${String(property)}`);
+        },
+      });
+      expect(await tuiPlugin.setup(context)).toBeUndefined();
+      expect(accesses).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
     }

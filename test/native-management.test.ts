@@ -541,14 +541,16 @@ describe("Guarded adapters", () => {
   }
 
   it("never sends credentials or commands through Herdr and never runs a bare command", async () => {
-    const { w, herdrClient } = await adapters();
+    const { w, registry, herdrClient } = await adapters();
+    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
     expect(await herdrClient.splitPane({ ...right, env: { OPENCODE_PASSWORD: "x" } })).toBeNull();
     expect(await herdrClient.splitPane({ ...right, command: "echo" })).toBeNull();
     expect(await herdrClient.splitPane({ ...right, direction: "auto" })).toBeNull();
-    expect(await herdrClient.splitPane(right)).toBeNull();
     expect(await herdrClient.runInPane("root", "echo hi")).toBe(false);
     expect(w.mutations("pane split")).toHaveLength(0);
     expect(w.mutations("pane run")).toHaveLength(0);
+    expect(await herdrClient.splitPane(right)).toBe("child-pane-1");
+    expect(w.mutations("pane split")).toHaveLength(1);
   });
 
   it("confirms an attach only after the Root accepts the child's completion", async () => {
@@ -568,12 +570,15 @@ describe("Guarded adapters", () => {
     });
     expect(attached).toBe(true);
     expect(await runtime.childEvidence("child-pane-1")).toBeDefined();
+    expect(registry.paneCapacityCount()).toBe(1);
+    expect(registry.reservePaneCapacity("child-b", 1)).toBe(false);
     // Only the pane this Root launched and confirmed can be closed.
     expect(await herdrClient.closePane("root")).toBe(false);
     expect(await herdrClient.closePane("somebody-elses-pane")).toBe(false);
     expect(w.mutations("pane close")).toHaveLength(0);
     expect(await herdrClient.closePane("child-pane-1")).toBe(true);
     expect(w.mutations("pane close").map((call) => call.args[2])).toEqual(["child-pane-1"]);
+    expect(registry.reservePaneCapacity("child-b", 1)).toBe(true);
   });
 
   it("does not leave launch authority after the first Root evidence pulse fails", async () => {

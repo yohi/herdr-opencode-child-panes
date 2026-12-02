@@ -676,10 +676,12 @@ describe("Passive child Native TUI wiring", () => {
     const disposal = Promise.resolve(cleanup?.()).then(() => {
       disposed = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(disposed).toBe(false);
-
-    blockedStatusWrite?.release();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(disposed).toBe(false);
+    } finally {
+      blockedStatusWrite?.release();
+    }
     await disposal;
     const writesAfterDispose = h.statusWriteCount();
     await new Promise((resolve) => setTimeout(resolve, 80));
