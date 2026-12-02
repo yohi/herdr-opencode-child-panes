@@ -226,6 +226,55 @@ describe("createPaneOrchestrator", () => {
     expect(fixture.attach).not.toHaveBeenCalled();
   });
 
+  it("waits for in-flight attach rollback before disposing", async () => {
+    const fixture = createFixture();
+    let releaseAttach!: (attached: boolean) => void;
+    let markAttachStarted!: () => void;
+    let releaseRollback!: (closed: boolean) => void;
+    let markRollbackStarted!: () => void;
+    const attachStarted = new Promise<void>((resolve) => {
+      markAttachStarted = resolve;
+    });
+    const rollbackStarted = new Promise<void>((resolve) => {
+      markRollbackStarted = resolve;
+    });
+    fixture.attach.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseAttach = resolve;
+          markAttachStarted();
+        }),
+    );
+    fixture.closePane.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseRollback = resolve;
+          markRollbackStarted();
+        }),
+    );
+
+    await registerOwnedChild(fixture);
+    const spawning = fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await attachStarted;
+
+    let disposed = false;
+    const disposing = fixture.orchestrator.dispose().then(() => {
+      disposed = true;
+    });
+    await Promise.resolve();
+    expect(disposed).toBe(false);
+
+    releaseAttach(false);
+    await rollbackStarted;
+    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(disposed).toBe(false);
+
+    releaseRollback(true);
+    await Promise.all([spawning, disposing]);
+
+    expect(disposed).toBe(true);
+  });
+
   it("replays activity that arrives while child ownership is resolving", async () => {
     const fixture = createFixture();
     await assertReplaysPendingSpawn(fixture, activityEvent(CHILD_ID));

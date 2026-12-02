@@ -783,6 +783,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       deletedBeforeRegistration.clear();
       registry.clearAllTimers();
       queue.dispose();
+      await queue.drain();
     },
   };
 }
