@@ -19,6 +19,7 @@ If either variable is missing, the plugin does not initialize.
 | `HERDR_CHILD_PANES_MAX` | `4` | Positive integer | Maximum number of concurrently managed child panes. |
 | `HERDR_CHILD_PANES_IDLE_MS` | `10000` | Non-negative integer (milliseconds) | Grace period before an idle child pane is closed. |
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`, `right`, `down`, `up`, `left` | Parsed for backward compatibility. The fixed child-pane layout always splits right for the first child and down within the right column for additional children, so this value does not affect layout. |
+| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(unset)_ | A catalogued authentication profile id | Native TUI only. **Explicit opt-in** for pane management: unset, unknown, unverified or unapproved profiles leave management off (the Root still holds its owner and answers launch evidence, but starts no panes). The product profile `candidate-a-local-service` is currently `UNVERIFIED`, so management is off by default. There is no fallback to any other attach path. |
 | `HERDR_CHILD_PANES_DEBUG` | `false` | `true`, `false`, `0`, `1`, `yes`, `no` | Enables debug logging when parsed as `true`, `1`, or `yes`. |
 
 ## Fallback behavior
