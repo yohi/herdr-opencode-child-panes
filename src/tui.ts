@@ -1,19 +1,16 @@
 import type { Plugin } from "@opencode/plugin/tui";
-
-type SetupResult = ReturnType<Plugin.Definition["setup"]>;
+import { setupTui } from "./tui-plugin.js";
 
 /**
  * Native OpenCode 2.3.2 TUI plugin entry (`./tui` package subpath).
  *
- * This is an inert, fail-closed placeholder: it does not touch the host
- * context, call Herdr, or operate on sessions. Child-pane behavior is not
- * implemented here and must not be treated as complete.
+ * A Root TUI acquires the exclusive owner and answers non-secret launch evidence;
+ * a passive child TUI only attaches to its existing session. Neither starts pane
+ * management here: the orchestrator is a separate, later integration step.
  */
 const definition = {
   id: "herdr-opencode-child-panes",
-  setup(): SetupResult {
-    return undefined;
-  },
+  setup: (context) => setupTui(context),
 } satisfies Plugin.Definition;
 
 export default definition;

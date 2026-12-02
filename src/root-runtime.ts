@@ -1,0 +1,158 @@
+import type { Plugin } from "@opencode/plugin/tui";
+import { type ChildEvidence, createTargetGuardedHerdrClient } from "./guarded-herdr-client.js";
+import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
+import type { MutationResult } from "./mutation-result.js";
+import type { acquireGuard } from "./ownership-guard.js";
+import { createPassiveStorageChannel } from "./passive-channel.js";
+import type { TargetObservationInput } from "./passive-existing.js";
+import type { PassiveTarget } from "./passive-target.js";
+import { createRootLaunchRegistry } from "./root-launch.js";
+
+type Context = Plugin.Context;
+type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
+type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+type Registry = ReturnType<typeof createRootLaunchRegistry>;
+type Guarded = ReturnType<typeof createTargetGuardedHerdrClient>;
+
+/**
+ * What the Root exposes to later orchestration. It contains only already-guarded
+ * capabilities: Herdr mutations exist solely on the guarded client, and nothing
+ * here subscribes to session events or starts pane management by itself.
+ */
+export interface RootRuntime {
+  readonly owner: Owner;
+  readonly registry: Registry;
+  readonly guarded: Guarded;
+  /** Registers a Root-issued launch and keeps its non-secret evidence pulse alive. */
+  issueLaunch(
+    split: MutationResult<TypedMutationEvidence>,
+    child: PassiveTarget["child"],
+    launchGeneration: string,
+  ): Promise<PassiveTarget | undefined>;
+  /** Root-side acceptance of the child's completion record. */
+  confirmLaunch(launchId: string): Promise<boolean>;
+  /** Continuously revalidated child attribution for a pane this Root launched. */
+  childEvidence(paneId: string): Promise<ChildEvidence | undefined>;
+}
+
+export interface RootRuntimeController {
+  readonly runtime: RootRuntime;
+  readonly registry: Registry;
+  readonly guarded: Guarded;
+  /** Stops evidence pulses; the owner itself is shut down through the guarded client. */
+  stop(): void;
+}
+
+export function createRootRuntime(input: {
+  readonly owner: Owner;
+  readonly host: Pick<Context, "client" | "location" | "storage">;
+  readonly herdr: TypedClient;
+  readonly heartbeatMs: number;
+}): RootRuntimeController {
+  const { owner, host, herdr } = input;
+  const registry = createRootLaunchRegistry(owner);
+  const targets = new Map<string, PassiveTarget>();
+  const launchByPane = new Map<string, string>();
+  const channels = new Map<string, ReturnType<typeof createPassiveStorageChannel>>();
+  const timers = new Map<string, ReturnType<typeof setInterval>>();
+  let stopped = false;
+
+  function channel(launchId: string) {
+    let value = channels.get(launchId);
+    if (!value) {
+      value = createPassiveStorageChannel(host.storage, launchId);
+      channels.set(launchId, value);
+    }
+    return value;
+  }
+
+  function observations(
+    target: PassiveTarget,
+  ): Omit<TargetObservationInput, "encoded" | "launchEvidence"> {
+    return {
+      client: {
+        server: { info: () => host.client.server.info() },
+        session: { get: (request) => host.client.session.get(request) },
+      },
+      location: () => host.location,
+      paneContext: target.pane,
+      paneClient: herdr,
+    };
+  }
+
+  function untrack(launchId: string): void {
+    const timer = timers.get(launchId);
+    if (timer !== undefined) clearInterval(timer);
+    timers.delete(launchId);
+  }
+
+  /** Resolves after the first pulse so evidence exists before any launch command can run. */
+  async function track(launchId: string): Promise<void> {
+    const write = channel(launchId).writeLaunch;
+    let busy = false;
+    const beat = async (): Promise<boolean> => {
+      if (busy || stopped) return !stopped;
+      busy = true;
+      try {
+        if (await registry.publishEvidence(launchId, write)) return true;
+      } catch {
+        /* fall through: a failed pulse ends tracking */
+      } finally {
+        busy = false;
+      }
+      untrack(launchId);
+      return false;
+    };
+    if (await beat())
+      timers.set(
+        launchId,
+        setInterval(() => void beat(), input.heartbeatMs),
+      );
+  }
+
+  async function childEvidence(paneId: string): Promise<ChildEvidence | undefined> {
+    const launchId = launchByPane.get(paneId);
+    const target = launchId ? targets.get(launchId) : undefined;
+    if (!launchId || !target) return;
+    return registry.childEvidence(paneId, channel(launchId).readStatus, observations(target));
+  }
+
+  const guarded = createTargetGuardedHerdrClient({
+    owner,
+    client: herdr,
+    childEvidence,
+    // No boundary is claimed yet, so every resize is denied (B05 omission).
+    resizeBoundary: async () => undefined,
+  });
+
+  const runtime: RootRuntime = {
+    owner,
+    registry,
+    guarded,
+    async issueLaunch(split, child, launchGeneration) {
+      if (stopped) return;
+      const target = await registry.issue(split, child, launchGeneration);
+      if (!target) return;
+      targets.set(target.launchId, target);
+      launchByPane.set(target.pane.paneId, target.launchId);
+      await track(target.launchId);
+      return target;
+    },
+    async confirmLaunch(launchId) {
+      const target = targets.get(launchId);
+      if (!target || stopped) return false;
+      return registry.confirm(launchId, channel(launchId).readCompletion, observations(target));
+    },
+    childEvidence,
+  };
+
+  return {
+    runtime,
+    registry,
+    guarded,
+    stop() {
+      stopped = true;
+      for (const launchId of [...timers.keys()]) untrack(launchId);
+    },
+  };
+}

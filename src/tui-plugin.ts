@@ -1,0 +1,295 @@
+import type { Plugin } from "@opencode/plugin/tui";
+import { parseConfig } from "./config.js";
+import { createTypedHerdrClient } from "./herdr-client.js";
+import { createPassiveManagement } from "./passive-attach.js";
+import { createPassiveStorageChannel } from "./passive-channel.js";
+import {
+  type PassiveSessionInput,
+  publishChildCompletion,
+  publishChildStatus,
+  showExistingPassiveSession,
+} from "./passive-existing.js";
+import { decodePassiveTarget } from "./passive-target.js";
+import { createRootEvidenceProvider, startRootEvidenceResponder } from "./root-evidence.js";
+import { createRootObserver } from "./root-observer.js";
+import { type RootRuntime, type RootRuntimeController, createRootRuntime } from "./root-runtime.js";
+
+type Context = Plugin.Context;
+type Passive = ReturnType<typeof createPassiveManagement>;
+type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+type Management = void | (() => void | Promise<void>);
+
+const DEFAULT_POLL_MS = 1_000;
+const DEFAULT_HEARTBEAT_MS = 2_000;
+const DEFAULT_RETRY_MS = 5_000;
+
+export interface TuiDependencies {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly herdr?: TypedClient;
+  /** Root supervision interval: owner revalidation and (re)acquisition. */
+  readonly pollMs?: number;
+  /** Evidence/status pulse interval; the 5 s pulse TTL bounds staleness. */
+  readonly heartbeatMs?: number;
+  /** Back-off after management failed to start for an acquired owner. */
+  readonly retryMs?: number;
+  /**
+   * Root-only seam for the orchestrator. Without it the Root holds its owner and
+   * answers evidence queries but performs no pane management at all.
+   */
+  readonly startManagement?: (runtime: RootRuntime) => Management | Promise<Management>;
+}
+
+interface HerdrEnvironment {
+  readonly paneId: string;
+  readonly herdrSession: string;
+  readonly socketPath: string;
+}
+
+function nonEmpty(value: string | undefined): string | undefined {
+  return typeof value === "string" && value.trim() === value && value !== "" ? value : undefined;
+}
+
+function herdrEnvironment(env: NodeJS.ProcessEnv): HerdrEnvironment | undefined {
+  const paneId = nonEmpty(env.HERDR_PANE_ID);
+  const herdrSession = nonEmpty(env.HERDR_SESSION);
+  const socketPath = nonEmpty(env.HERDR_SOCKET_PATH);
+  if (!nonEmpty(env.HERDR_ENV) || !paneId || !herdrSession || !socketPath) return;
+  return { paneId, herdrSession, socketPath };
+}
+
+/**
+ * Native TUI entry. A process started with any passive marker is a viewer for its
+ * whole lifetime and never reaches the Root path, whatever its handoff contains.
+ */
+export async function setupTui(
+  ctx: Context,
+  deps: TuiDependencies = {},
+): Promise<Plugin.Cleanup | undefined> {
+  try {
+    const env = deps.env ?? process.env;
+    const passive = createPassiveManagement(env);
+    const herdr = deps.herdr ?? createTypedHerdrClient();
+    if (passive.passive) return await setupPassiveChild(ctx, env, passive, herdr, deps);
+    return await setupRoot(ctx, env, passive, herdr, deps);
+  } catch {
+    // A failed setup must never disturb OpenCode; nothing is left half-started.
+    return;
+  }
+}
+
+interface ActiveRoot {
+  readonly owner: { validate(): Promise<boolean> };
+  readonly controller: RootRuntimeController;
+  readonly responder: { stop(): Promise<void> };
+  readonly management: Management;
+}
+
+async function setupRoot(
+  ctx: Context,
+  env: NodeJS.ProcessEnv,
+  passive: Passive,
+  herdr: TypedClient,
+  deps: TuiDependencies,
+): Promise<Plugin.Cleanup | undefined> {
+  const prerequisites = herdrEnvironment(env);
+  if (!parseConfig(env).enabled || !prerequisites) return;
+
+  const observe = createRootObserver({
+    route: () => ctx.ui.router.current(),
+    serverInfo: () => ctx.client.server.info(),
+    sessionGet: (id) => ctx.client.session.get({ sessionID: id }),
+    paneGet: async (id) => {
+      const pane = await herdr.getPane(id);
+      return pane.status === "found" ? pane.pane : null;
+    },
+    context: { ...prerequisites, passive: false },
+  });
+  const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const retryMs = deps.retryMs ?? DEFAULT_RETRY_MS;
+
+  let active: ActiveRoot | undefined;
+  let closing: ActiveRoot | undefined;
+  let orphan: { release(): Promise<boolean> } | undefined;
+  let nextAttempt = 0;
+  let disposed = false;
+  let running: Promise<void> = Promise.resolve();
+
+  /** Returns true once the owner lock is really released. */
+  async function stop(root: ActiveRoot): Promise<boolean> {
+    try {
+      if (typeof root.management === "function") await root.management();
+    } catch {
+      /* Cleanup failures must not keep the owner alive. */
+    }
+    root.controller.stop();
+    await root.responder.stop().catch(() => undefined);
+    // No shutdown evidence is supplied: an unresolved recovery marker is retained, never cleared.
+    return (await root.controller.guarded.shutdown()) !== "pending";
+  }
+
+  async function attempt(): Promise<void> {
+    let failed = false;
+    const owner = await passive.start({ observe }, async (acquired) => {
+      const controller = createRootRuntime({ owner: acquired, host: ctx, herdr, heartbeatMs });
+      const responder = await startRootEvidenceResponder({
+        owner: acquired,
+        registry: controller.registry,
+      });
+      if (!responder) {
+        failed = true;
+        controller.stop();
+        throw new Error("evidence responder unavailable");
+      }
+      try {
+        const management = await deps.startManagement?.(controller.runtime);
+        active = { owner: acquired, controller, responder, management };
+      } catch (error) {
+        failed = true;
+        controller.stop();
+        await responder.stop().catch(() => undefined);
+        throw error;
+      }
+    });
+    if (failed) nextAttempt = Date.now() + retryMs;
+    if (owner && !active) orphan = owner;
+  }
+
+  async function step(): Promise<void> {
+    if (disposed) return;
+    try {
+      if (orphan) {
+        if (await orphan.release()) orphan = undefined;
+      } else if (closing) {
+        if (await stop(closing)) closing = undefined;
+      } else if (active) {
+        if (!(await active.owner.validate())) {
+          const ending = active;
+          active = undefined;
+          if (!(await stop(ending))) closing = ending;
+        }
+      } else if (Date.now() >= nextAttempt) {
+        await attempt();
+      }
+    } catch {
+      /* Fail closed: the next step re-observes from scratch. */
+    }
+  }
+
+  const tick = () => {
+    running = running.then(step);
+    return running;
+  };
+  await tick();
+  const timer = setInterval(() => void tick(), deps.pollMs ?? DEFAULT_POLL_MS);
+
+  let disposal: Promise<void> | undefined;
+  return () => {
+    disposal ??= (async () => {
+      disposed = true;
+      clearInterval(timer);
+      await running.catch(() => undefined);
+      const pending = [closing, active].filter((root): root is ActiveRoot => root !== undefined);
+      closing = undefined;
+      active = undefined;
+      for (const root of pending) await stop(root).catch(() => undefined);
+      if (orphan) await orphan.release().catch(() => undefined);
+    })();
+    return disposal;
+  };
+}
+
+function childPaneContext(env: NodeJS.ProcessEnv): PassiveSessionInput["paneContext"] | undefined {
+  const paneId = nonEmpty(env.HERDR_PANE_ID);
+  const herdrSession = nonEmpty(env.HERDR_SESSION);
+  const socketPath = nonEmpty(env.HERDR_SOCKET_PATH);
+  const workspaceId = nonEmpty(env.HERDR_WORKSPACE_ID);
+  const tabId = nonEmpty(env.HERDR_TAB_ID);
+  if (!nonEmpty(env.HERDR_ENV) || !paneId || !herdrSession || !socketPath || !workspaceId || !tabId)
+    return;
+  return { paneId, herdrSession, socketPath, workspaceId, tabId };
+}
+
+async function setupPassiveChild(
+  ctx: Context,
+  env: NodeJS.ProcessEnv,
+  passive: Passive,
+  herdr: TypedClient,
+  deps: TuiDependencies,
+): Promise<Plugin.Cleanup | undefined> {
+  // Whatever happens below, this instance never acquires an owner or starts management.
+  // Only the exact marker the launcher sets may attach; any other value is inert.
+  if (env.HERDR_CHILD_PANES_PASSIVE !== "1") return;
+  const encoded = env.HERDR_CHILD_PANES_TARGET;
+  const target = decodePassiveTarget(encoded);
+  const paneContext = childPaneContext(env);
+  if (!target || !paneContext) return;
+
+  const channel = createPassiveStorageChannel(ctx.storage, target.launchId);
+  const live = createRootEvidenceProvider({ encodedTarget: encoded });
+  const base = {
+    passive,
+    encoded,
+    client: {
+      server: { info: () => ctx.client.server.info() },
+      session: { get: (request: { sessionID: string }) => ctx.client.session.get(request) },
+    },
+    router: {
+      navigate: (destination: { type: "session"; sessionID: string }) =>
+        ctx.ui.router.navigate(destination),
+      current: () => ctx.ui.router.current(),
+    },
+    location: () => ctx.location,
+    paneContext,
+    paneClient: herdr,
+  };
+  // The initial attach needs the live Root and the storage pulse to agree. Enduring
+  // status afterwards relies on the pulse alone, as the live evidence expires with the launch TTL.
+  const attachInput: PassiveSessionInput = {
+    ...base,
+    launchEvidence: async () => {
+      const [stored, current] = await Promise.all([channel.readLaunch(), live()]);
+      if (!stored || !current || JSON.stringify(stored) !== JSON.stringify(current)) return;
+      return current;
+    },
+  };
+  const statusInput: PassiveSessionInput = { ...base, launchEvidence: channel.readLaunch };
+
+  let disposed = false;
+  let attached = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let running: Promise<void> = Promise.resolve();
+
+  const run = async () => {
+    const result = await showExistingPassiveSession(attachInput);
+    if (disposed || result.status !== "attached") return;
+    attached = true;
+    if (!(await publishChildCompletion(result, channel.writeCompletion))) return;
+    let busy = false;
+    const beat = async () => {
+      if (disposed || busy) return;
+      busy = true;
+      try {
+        if (!(await publishChildStatus(result, statusInput, channel.writeStatus))) {
+          // The status was cleared on failure; a child that lost its route is not resumed.
+          if (timer !== undefined) clearInterval(timer);
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    await beat();
+    if (!disposed) timer = setInterval(() => void beat(), deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
+  };
+  running = run().catch(() => undefined);
+
+  let disposal: Promise<void> | undefined;
+  return () => {
+    disposal ??= (async () => {
+      disposed = true;
+      if (timer !== undefined) clearInterval(timer);
+      await running;
+      if (attached) await channel.writeStatus(undefined).catch(() => undefined);
+    })();
+    return disposal;
+  };
+}
