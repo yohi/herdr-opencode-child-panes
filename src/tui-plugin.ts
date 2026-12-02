@@ -1,6 +1,10 @@
 import type { Plugin } from "@opencode/plugin/tui";
+import { lookupAuthPolicy } from "./auth-catalog.js";
+import type { AuthObservation } from "./auth-profile.js";
 import { parseConfig } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
+import { readHerdrStatus } from "./herdr-status.js";
+import { createNativeManagement } from "./native-management.js";
 import { createPassiveManagement } from "./passive-attach.js";
 import { createPassiveStorageChannel } from "./passive-channel.js";
 import {
@@ -37,6 +41,51 @@ export interface TuiDependencies {
    * answers evidence queries but performs no pane management at all.
    */
   readonly startManagement?: (runtime: RootRuntime) => Management | Promise<Management>;
+  /**
+   * Non-secret authentication observations the Root can make itself. The default only
+   * reads Herdr's version and protocol and reports credential state as unknown, which
+   * the auth profile gate denies; a source for the rest is a separate integration step.
+   */
+  readonly authObservation?: () => Promise<Omit<AuthObservation, "server"> | undefined>;
+  readonly completionTimeoutMs?: number;
+  readonly completionPollMs?: number;
+}
+
+async function defaultObservation(): Promise<Omit<AuthObservation, "server"> | undefined> {
+  const status = await readHerdrStatus();
+  if (!status) return;
+  return {
+    herdrVersion: status.version,
+    protocolVersion: status.protocol,
+    credential: "unknown",
+    authentication: "unknown",
+  };
+}
+
+/**
+ * Pane management exists only for an explicit opt-in to a catalogued profile that is
+ * both verified and approved. Anything else leaves the Root as a bare evidence owner,
+ * and there is deliberately no fallback to any other attach path.
+ */
+function resolveManagement(
+  ctx: Context,
+  env: NodeJS.ProcessEnv,
+  herdr: TypedClient,
+  deps: TuiDependencies,
+): TuiDependencies["startManagement"] {
+  if (deps.startManagement) return deps.startManagement;
+  const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
+  const policy = profile ? lookupAuthPolicy(profile) : undefined;
+  if (!profile || policy?.verification !== "VERIFIED" || policy.adoption !== "APPROVED") return;
+  return createNativeManagement({
+    ctx,
+    herdr,
+    config: parseConfig(env),
+    profile,
+    observation: deps.authObservation ?? defaultObservation,
+    completionTimeoutMs: deps.completionTimeoutMs,
+    completionPollMs: deps.completionPollMs,
+  });
 }
 
 interface HerdrEnvironment {
@@ -104,6 +153,7 @@ async function setupRoot(
     },
     context: { ...prerequisites, passive: false },
   });
+  const startManagement = resolveManagement(ctx, env, herdr, deps);
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const retryMs = deps.retryMs ?? DEFAULT_RETRY_MS;
 
@@ -141,7 +191,7 @@ async function setupRoot(
         throw new Error("evidence responder unavailable");
       }
       try {
-        const management = await deps.startManagement?.(controller.runtime);
+        const management = await startManagement?.(controller.runtime);
         active = { owner: acquired, controller, responder, management };
       } catch (error) {
         failed = true;

@@ -33,6 +33,8 @@ export interface RootRuntime {
   confirmLaunch(launchId: string): Promise<boolean>;
   /** Continuously revalidated child attribution for a pane this Root launched. */
   childEvidence(paneId: string): Promise<ChildEvidence | undefined>;
+  /** Stops evidence pulses and forgets a pane's launch; the pane itself is left untouched. */
+  retire(paneId: string): void;
 }
 
 export interface RootRuntimeController {
@@ -144,6 +146,14 @@ export function createRootRuntime(input: {
       return registry.confirm(launchId, channel(launchId).readCompletion, observations(target));
     },
     childEvidence,
+    retire(paneId) {
+      const launchId = launchByPane.get(paneId);
+      if (!launchId) return;
+      untrack(launchId);
+      launchByPane.delete(paneId);
+      targets.delete(launchId);
+      channels.delete(launchId);
+    },
   };
 
   return {

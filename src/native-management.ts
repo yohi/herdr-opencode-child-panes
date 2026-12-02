@@ -1,0 +1,310 @@
+import { randomUUID } from "node:crypto";
+import type { Plugin } from "@opencode/plugin/tui";
+import type { AttachLauncher } from "./attach-launcher.js";
+import type { AuthObservation, AuthRequest } from "./auth-profile.js";
+import { createChildSessionRegistry } from "./child-session-registry.js";
+import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
+import type { Logger } from "./logger.js";
+import type { MutationResult } from "./mutation-result.js";
+import type { ChildOwnershipResolver } from "./ownership-resolver.js";
+import { createPaneOrchestrator } from "./pane-orchestrator.js";
+import { buildPassiveTargetCommand } from "./passive-target.js";
+import type { RootRuntime } from "./root-runtime.js";
+import type { HerdrChildPanesConfig, HerdrClient } from "./types.js";
+import { type V2Event, normalizeV2Event } from "./v2-events.js";
+
+type Context = Plugin.Context;
+type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+type Session = Awaited<ReturnType<Context["client"]["session"]["get"]>>;
+
+const DEFAULT_COMPLETION_TIMEOUT_MS = 30_000;
+const DEFAULT_COMPLETION_POLL_MS = 250;
+const MAX_ANCESTRY_DEPTH = 64;
+
+/** A terminal UI must never be written to by a plugin, so nothing is logged here. */
+const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+
+export interface NativeManagementOptions {
+  readonly ctx: Pick<Context, "client" | "data" | "location">;
+  readonly herdr: TypedClient;
+  readonly config: HerdrChildPanesConfig;
+  /** Catalog id of the explicitly opted-in authentication profile. */
+  readonly profile: string;
+  /** Non-secret observations the Root can obtain itself; absent means unknown (denied). */
+  readonly observation?: () => Promise<Omit<AuthObservation, "server"> | undefined>;
+  readonly completionTimeoutMs?: number;
+  readonly completionPollMs?: number;
+}
+
+/** Session records carry only a directory; the workspace is the Root context's own. */
+function sameLocation(
+  left: Session["location"] | undefined,
+  right: { readonly directory: string } | undefined,
+): boolean {
+  return left !== undefined && right !== undefined && left.directory === right.directory;
+}
+
+/**
+ * Ownership is never taken from an event's claims alone: the child, its whole
+ * ancestry and the Root are re-read through the public session API, all in the
+ * Root's own location, and the chain must end at this exact Root incarnation.
+ */
+function createObservedOwnership(input: {
+  readonly client: Context["client"];
+  readonly rootSessionId: string;
+  readonly rootIncarnation: number;
+  readonly location: { readonly directory: string };
+  readonly registry: ReturnType<typeof createChildSessionRegistry>;
+}): ChildOwnershipResolver {
+  return {
+    async isOwnedChild({ sessionId, parentId }) {
+      try {
+        if (sessionId === parentId) return false;
+        // A parent that already ended its lifecycle cannot adopt new children.
+        const tracked = input.registry.get(parentId)?.state;
+        if (tracked === "ignored" || tracked === "failed" || tracked === "closed") return false;
+        let current = sessionId;
+        const seen = new Set<string>();
+        for (let depth = 0; depth < MAX_ANCESTRY_DEPTH; depth++) {
+          if (seen.has(current)) return false;
+          seen.add(current);
+          const session = await input.client.session.get({ sessionID: current });
+          if (session.id !== current || !sameLocation(session.location, input.location))
+            return false;
+          const parent = session.parentID;
+          if (!parent) return false;
+          if (current === sessionId && parent !== parentId) return false;
+          if (parent === input.rootSessionId) {
+            const root = await input.client.session.get({ sessionID: parent });
+            return (
+              root.id === input.rootSessionId &&
+              root.parentID === undefined &&
+              root.time.created === input.rootIncarnation &&
+              sameLocation(root.location, input.location)
+            );
+          }
+          current = parent;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    },
+    isTrackedDescendant: (sessionId) => input.registry.isTrackedDescendant(sessionId),
+  };
+}
+
+/**
+ * The existing orchestrator drives its lifecycle through the plain `HerdrClient`
+ * and `AttachLauncher` interfaces. These adapters implement them solely on top of
+ * the Root runtime's guarded client, so every Herdr mutation is owner-fenced,
+ * target-checked, auth-gated and result-classified. Nothing else can mutate Herdr.
+ */
+export function createGuardedAdapters(input: {
+  readonly runtime: RootRuntime;
+  readonly herdr: TypedClient;
+  readonly client: Context["client"];
+  readonly workspaceID: string | null;
+  readonly auth: AuthRequest;
+  readonly completionTimeoutMs: number;
+  readonly completionPollMs: number;
+  readonly maxPanes: number;
+  readonly isStopped: () => boolean;
+}) {
+  const { runtime, herdr, auth } = input;
+  const generation = runtime.owner.generation;
+  const splits = new Map<string, MutationResult<TypedMutationEvidence>>();
+  /** New panes whose attach failed and that cannot safely be closed; they still occupy capacity. */
+  const isolated = new Set<string>();
+
+  const herdrClient: HerdrClient = {
+    async getPane(paneId) {
+      const result = await herdr.getPane(paneId);
+      return result.status === "found" ? result.pane : null;
+    },
+    async getPaneLayout() {
+      return null;
+    },
+    async splitPane(request) {
+      // Credentials and commands never travel through Herdr at split time.
+      if (request.env && Object.keys(request.env).length > 0) return null;
+      if (request.command !== undefined) return null;
+      if (request.direction !== "right" && request.direction !== "down") return null;
+      if (isolated.size >= input.maxPanes) return null;
+      const result = await runtime.guarded.executeAttachSplit(
+        {
+          kind: "split",
+          paneId: request.paneId,
+          direction: request.direction,
+          ...(request.ratio === undefined ? {} : { ratio: request.ratio }),
+          // The Root keeps focus.
+          noFocus: true,
+          generation,
+        },
+        auth,
+      );
+      if (result.status !== "applied" || result.value.kind !== "split" || !result.value.pane)
+        return null;
+      splits.set(result.value.pane.pane_id, result);
+      return result.value.pane.pane_id;
+    },
+    async resizePane(request) {
+      // No layout boundary is claimed (B05), so the guard rejects every resize.
+      const result = await runtime.guarded.execute({
+        kind: "resize",
+        paneId: request.paneId,
+        direction: request.direction,
+        amount: request.amount,
+        generation,
+      });
+      return result.status === "applied";
+    },
+    async runInPane() {
+      // A command may only run through the one-use startup authority below.
+      return false;
+    },
+    async closePane(paneId) {
+      const result = await runtime.guarded.execute({ kind: "close", paneId, generation });
+      if (result.status !== "applied") return false;
+      runtime.retire(paneId);
+      isolated.delete(paneId);
+      return true;
+    },
+  };
+
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  const attachLauncher: AttachLauncher = {
+    async attach({ paneId, sessionId }) {
+      const split = splits.get(paneId);
+      splits.delete(paneId);
+      if (!split) return false;
+      const fail = (): false => {
+        // Revoke the launch so a late child cannot complete; the pane is left as is.
+        runtime.retire(paneId);
+        isolated.add(paneId);
+        return false;
+      };
+      try {
+        const session = await input.client.session.get({ sessionID: sessionId });
+        if (session.id !== sessionId || !session.parentID) return fail();
+        const target = await runtime.issueLaunch(
+          split,
+          {
+            sessionId,
+            incarnation: session.time.created,
+            location: {
+              directory: session.location.directory,
+              workspaceID: input.workspaceID,
+            },
+          },
+          randomUUID(),
+        );
+        if (!target) return fail();
+        const authority = await runtime.registry.startupAuthority(target.launchId);
+        const command = buildPassiveTargetCommand(target);
+        if (!authority || !command) return fail();
+        const run = await runtime.guarded.executeStartup(
+          { kind: "run", paneId: target.pane.paneId, command, generation },
+          authority,
+          auth,
+        );
+        // An unknown result already quarantines the guard; it is never retried here.
+        if (run.status !== "applied") return fail();
+
+        // Success is the Root's own confirmation of the child's completion, followed by
+        // continuously revalidated child evidence, never merely a started process.
+        const deadline = Date.now() + input.completionTimeoutMs;
+        let confirmed = false;
+        while (Date.now() < deadline && !input.isStopped()) {
+          if (!confirmed) confirmed = await runtime.confirmLaunch(target.launchId);
+          if (confirmed && (await runtime.childEvidence(target.pane.paneId))) return true;
+          if (!(await runtime.owner.validate())) break;
+          await sleep(input.completionPollMs);
+        }
+        return fail();
+      } catch {
+        return fail();
+      }
+    },
+  };
+
+  return { herdrClient, attachLauncher, forget: () => splits.clear() };
+}
+
+/**
+ * Builds the `startManagement` hook for the Native Root TUI. The returned cleanup
+ * stops the subscription and the orchestrator; it never closes panes by itself.
+ */
+export function createNativeManagement(
+  options: NativeManagementOptions,
+): (runtime: RootRuntime) => Promise<() => Promise<void>> {
+  return async (runtime) => {
+    const location = options.ctx.location;
+    if (!location?.directory) return async () => {};
+    const binding = runtime.owner.getBinding();
+    let stopped = false;
+
+    const auth: AuthRequest = {
+      profile: options.profile,
+      async observe() {
+        const [info, rest] = await Promise.all([
+          options.ctx.client.server.info(),
+          options.observation?.(),
+        ]);
+        if (!rest) return;
+        return {
+          server: { pid: info.pid, version: info.version, canonicalUrl: info.urls[0] ?? "" },
+          ...rest,
+        };
+      },
+    };
+
+    const registry = createChildSessionRegistry();
+    const ownershipResolver = createObservedOwnership({
+      client: options.ctx.client,
+      rootSessionId: binding.session.id,
+      rootIncarnation: binding.session.created,
+      location,
+      registry,
+    });
+    const adapters = createGuardedAdapters({
+      runtime,
+      herdr: options.herdr,
+      client: options.ctx.client,
+      workspaceID: location.workspaceID ?? null,
+      maxPanes: options.config.maxPanes,
+      auth,
+      completionTimeoutMs: options.completionTimeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS,
+      completionPollMs: options.completionPollMs ?? DEFAULT_COMPLETION_POLL_MS,
+      isStopped: () => stopped,
+    });
+    const orchestrator = createPaneOrchestrator({
+      paneId: binding.pane.paneId,
+      serverUrl: new URL(binding.server.urls[0]),
+      directory: location.directory,
+      config: options.config,
+      herdrClient: adapters.herdrClient,
+      ownershipResolver,
+      registry,
+      attachLauncher: adapters.attachLauncher,
+      logger: silentLogger,
+    });
+
+    const unsubscribe = options.ctx.data.listen(({ details }) => {
+      if (stopped) return;
+      // Only documented, session-scoped 2.3.2 payloads in the Root's own directory pass.
+      const event = normalizeV2Event(details as unknown as V2Event, location.directory);
+      if (!event) return;
+      // Concurrent on purpose: the orchestrator's own gates handle interleaving.
+      void orchestrator.handleEvent(event).catch(() => undefined);
+    });
+
+    return async () => {
+      stopped = true;
+      unsubscribe();
+      await orchestrator.dispose();
+      adapters.forget();
+    };
+  };
+}

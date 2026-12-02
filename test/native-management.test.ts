@@ -1,0 +1,571 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Plugin } from "@opencode/plugin/tui";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTypedHerdrClient } from "../src/herdr-client.js";
+import { createGuardedAdapters } from "../src/native-management.js";
+import type { RootRuntime } from "../src/root-runtime.js";
+import { type TuiDependencies, setupTui } from "../src/tui-plugin.js";
+import { fixtureAuth } from "../test-support/auth-fixture.js";
+
+vi.mock("../src/auth-catalog.js", async (original) => {
+  const actual = await original<typeof import("../src/auth-catalog.js")>();
+  const { fixturePolicy } = await import("../test-support/auth-fixture.js");
+  return {
+    ...actual,
+    lookupAuthPolicy: (id: unknown) => fixturePolicy(id) ?? actual.lookupAuthPolicy(id),
+  };
+});
+
+const fixture = vi.hoisted(() => ({ home: "" }));
+vi.mock("node:os", async (original) => {
+  const actual = await original<typeof import("node:os")>();
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: fixture.home }) };
+});
+
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const cleanup of cleanups.splice(0).reverse())
+    await Promise.resolve(cleanup()).catch(() => undefined);
+});
+
+const serverInfo = { pid: 41391, version: "2.3.2", urls: ["http://127.0.0.1:3000/"] };
+type Route = { type: "home" } | { type: "session"; sessionID: string };
+type Pane = { pane_id: string; terminal_id: string; workspace_id: string; tab_id: string };
+type Listener = (event: { details: { type: string; data: unknown } }) => void;
+
+let counter = 0;
+async function world(
+  options: {
+    onRun?: "child" | "none";
+    failSplit?: boolean;
+  } = {},
+) {
+  const home = await mkdtemp(join(tmpdir(), "nm-"));
+  fixture.home = home;
+  cleanups.push(() => rm(home, { recursive: true, force: true }));
+  const rootId = `nm-root-${process.pid}-${Date.now()}-${counter++}`;
+  const sessions = new Map<
+    string,
+    { id: string; time: { created: number }; location: { directory: string }; parentID?: string }
+  >();
+  const addSession = (id: string, parentID?: string, created = 20) =>
+    sessions.set(id, { id, time: { created }, location: { directory: "/work" }, parentID });
+  sessions.set(rootId, { id: rootId, time: { created: 10 }, location: { directory: "/work" } });
+  addSession("child", rootId);
+  addSession("child-b", rootId, 21);
+  addSession("grandchild", "child", 22);
+  addSession("other-root", undefined, 5);
+  addSession("stranger", "other-root", 6);
+
+  const stores = new Map<string, object>();
+  const storage = {
+    store<Value extends object>(key: string, o: { initial: Value }) {
+      if (!stores.has(key)) stores.set(key, structuredClone(o.initial));
+      const state = stores.get(key) as Value;
+      return [
+        state,
+        async (update: (draft: Value) => void) => {
+          update(state);
+        },
+      ] as const;
+    },
+  };
+
+  const panes = new Map<string, Pane>([
+    ["root", { pane_id: "root", terminal_id: "rt", workspace_id: "w", tab_id: "t" }],
+  ]);
+  const calls: Array<{ op: string; args: string[] }> = [];
+  const childCleanups = new Map<string, () => Promise<void> | void>();
+  const listeners = new Set<Listener>();
+  let paneCounter = 0;
+  const commands: string[] = [];
+
+  function context(initial: Route, withData = true) {
+    let route: Route = initial;
+    const navigate = vi.fn((destination: { type: "session"; sessionID: string }) => {
+      route = destination;
+    });
+    const dataListeners = new Set<Listener>();
+    const ctx = {
+      options: {},
+      location: { directory: "/work" },
+      client: {
+        server: { info: async () => serverInfo },
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => {
+            const value = sessions.get(sessionID);
+            if (!value) throw { _tag: "SessionNotFoundError", sessionID };
+            return structuredClone(value);
+          },
+        },
+      },
+      data: {
+        listen: (handler: Listener) => {
+          (withData ? listeners : dataListeners).add(handler);
+          return () => (withData ? listeners : dataListeners).delete(handler);
+        },
+      },
+      storage,
+      ui: { router: { current: () => route, navigate } },
+    } as unknown as Plugin.Context;
+    return {
+      ctx,
+      navigate,
+      dataListeners,
+      setRoute(next: Route) {
+        route = next;
+      },
+    };
+  }
+
+  const herdr = createTypedHerdrClient({
+    runner: async (_path, args) => {
+      calls.push({ op: `${args[0]} ${args[1]}`, args: [...args] });
+      if (args[1] === "get") {
+        const pane = panes.get(args[2] ?? "");
+        if (!pane)
+          throw Object.assign(new Error("missing"), {
+            code: 1,
+            stdout: JSON.stringify({ id: "f", error: { code: "pane_not_found", message: "m" } }),
+          });
+        return JSON.stringify({ result: { pane } });
+      }
+      if (args[1] === "split") {
+        if (options.failSplit) throw new Error("herdr unavailable");
+        paneCounter++;
+        const pane = {
+          pane_id: `child-pane-${paneCounter}`,
+          terminal_id: `ct-${paneCounter}`,
+          workspace_id: "w",
+          tab_id: "t",
+        };
+        panes.set(pane.pane_id, pane);
+        return JSON.stringify({ result: { pane } });
+      }
+      if (args[1] === "run") {
+        const paneId = args[2] ?? "";
+        const command = args[3] ?? "";
+        commands.push(command);
+        if (options.onRun !== "none") {
+          const match = /HERDR_CHILD_PANES_TARGET='(.*)' node /.exec(command);
+          if (match) {
+            const child = context({ type: "home" }, false);
+            void setupTui(child.ctx, {
+              env: {
+                HERDR_ENV: "1",
+                HERDR_PANE_ID: paneId,
+                HERDR_SESSION: "fixture",
+                HERDR_SOCKET_PATH: "/tmp/herdr-test.sock",
+                HERDR_WORKSPACE_ID: "w",
+                HERDR_TAB_ID: "t",
+                HERDR_CHILD_PANES_PASSIVE: "1",
+                HERDR_CHILD_PANES_TARGET: match[1],
+                HERDR_CHILD_PANES_AUTH_PROFILE: "fixture-approved",
+              },
+              herdr,
+              heartbeatMs: 20,
+              pollMs: 20,
+              authObservation: fixtureObservation,
+            }).then((cleanup) => {
+              if (cleanup) childCleanups.set(paneId, cleanup);
+              childViews.set(paneId, child);
+            });
+          }
+        }
+        return "";
+      }
+      if (args[1] === "close") {
+        const paneId = args[2] ?? "";
+        panes.delete(paneId);
+        const cleanup = childCleanups.get(paneId);
+        childCleanups.delete(paneId);
+        await Promise.resolve(cleanup?.());
+        return JSON.stringify({ result: { type: "ok" } });
+      }
+      throw new Error(`unexpected operation ${args.join(" ")}`);
+    },
+  });
+  const childViews = new Map<string, ReturnType<typeof context>>();
+  cleanups.push(async () => {
+    for (const cleanup of childCleanups.values()) await Promise.resolve(cleanup());
+  });
+
+  const env = {
+    HERDR_ENV: "1",
+    HERDR_PANE_ID: "root",
+    HERDR_SESSION: "fixture",
+    HERDR_SOCKET_PATH: "/tmp/herdr-test.sock",
+    HERDR_CHILD_PANES_AUTH_PROFILE: "fixture-approved",
+    HERDR_CHILD_PANES_IDLE_MS: "150",
+    HERDR_CHILD_PANES_MAX: "2",
+  } as Record<string, string>;
+
+  async function startRoot(extra: Partial<TuiDependencies> = {}, envExtra = {}) {
+    const root = context({ type: "session", sessionID: rootId });
+    const cleanup = await setupTui(root.ctx, {
+      env: { ...env, ...envExtra },
+      herdr,
+      pollMs: 20,
+      heartbeatMs: 20,
+      completionPollMs: 25,
+      completionTimeoutMs: 2_000,
+      authObservation: fixtureObservation,
+      ...extra,
+    });
+    if (cleanup) cleanups.push(cleanup);
+    return { root, cleanup };
+  }
+
+  const emit = (type: string, data: unknown) => {
+    for (const listener of [...listeners]) listener({ details: { type, data } });
+  };
+  const created = (id: string, parentID: string) =>
+    emit("session.created", { sessionID: id, parentID, location: { directory: "/work" } });
+  const active = (id: string) => emit("session.execution.started", { sessionID: id });
+  const idle = (id: string) => emit("session.status", { sessionID: id, status: { type: "idle" } });
+  const mutations = (op: string) => calls.filter((call) => call.op === op);
+
+  return {
+    rootId,
+    herdr,
+    sessions,
+    panes,
+    calls,
+    commands,
+    listeners,
+    childViews,
+    childCleanups,
+    startRoot,
+    emit,
+    created,
+    active,
+    idle,
+    mutations,
+    context,
+  };
+}
+
+async function fixtureObservation() {
+  return {
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credential: "present" as const,
+    authentication: "authenticated" as const,
+  };
+}
+
+const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("Native TUI child pane management (product entry)", () => {
+  it("spawns, attaches through the launcher, idle-closes under guard and reopens a child", async () => {
+    const w = await world();
+    const { root } = await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+
+    // The first split targets the Root pane to the right without stealing focus.
+    const split = w.mutations("pane split")[0].args;
+    expect(split).toContain("root");
+    expect(split.join(" ")).toMatch(/--direction right/);
+    expect(split).toContain("--no-focus");
+    // The startup command is the non-secret handoff for the packaged launcher only.
+    expect(w.commands[0]).toMatch(
+      /^HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET='.*' node '.*passive-launcher\.js'$/,
+    );
+    expect(w.commands[0]).not.toMatch(/--session|OPENCODE_|password/i);
+    expect(w.mutations("pane split")[0].args.join(" ")).not.toMatch(/--env|--command/);
+
+    // The passive child attached to the existing child session.
+    await vi.waitFor(() => {
+      const view = w.childViews.get("child-pane-1");
+      expect(view?.navigate).toHaveBeenCalledWith({ type: "session", sessionID: "child" });
+    });
+    expect(root.navigate).not.toHaveBeenCalled();
+
+    // Idle close happens only after the Root-confirmed attach, through the guard.
+    await settle(100); // let the attach be confirmed and evidence become current
+    w.idle("child");
+    await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), { timeout: 3_000 });
+    expect(w.mutations("pane close")[0].args).toContain("child-pane-1");
+    expect(w.panes.has("child-pane-1")).toBe(false);
+
+    // Same session resumes: a fresh launch with its own launch id.
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(2), { timeout: 3_000 });
+    const [first, second] = w.commands.map((command) => /"launchId":"([^"]+)"/.exec(command)?.[1]);
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
+    expect(w.mutations("pane split")).toHaveLength(2);
+    // Child TUIs never subscribe to events or manage panes.
+    for (const view of w.childViews.values()) expect(view.dataListeners.size).toBe(0);
+  });
+
+  it("does not spawn twice for duplicate events", async () => {
+    const w = await world();
+    await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.created("child", w.rootId);
+    for (let i = 0; i < 4; i++) w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await settle(150);
+    expect(w.mutations("pane split")).toHaveLength(1);
+  });
+
+  it("ignores sessions of another root, even when the event claims this root as parent", async () => {
+    const w = await world();
+    await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("stranger", "other-root");
+    w.active("stranger");
+    // The event lies about the parent; the observed session record disagrees.
+    w.created("stranger", w.rootId);
+    w.active("stranger");
+    await settle(250);
+    expect(w.mutations("pane split")).toHaveLength(0);
+  });
+
+  it("never exceeds the pane capacity", async () => {
+    const w = await world();
+    await w.startRoot({}, { HERDR_CHILD_PANES_MAX: "1" });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.created("child-b", w.rootId);
+    w.active("child");
+    w.active("child-b");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await settle(250);
+    expect(w.mutations("pane split")).toHaveLength(1);
+  });
+
+  it("accepts a nested descendant only through an observed ancestry to this root", async () => {
+    const w = await world();
+    await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.created("grandchild", "child");
+    w.active("grandchild");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    expect(w.commands[0]).toContain('"sessionId":"grandchild"');
+  });
+
+  it("stops all management when the owner is revoked", async () => {
+    const w = await world();
+    const { root } = await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    root.setRoute({ type: "home" });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(0));
+    w.created("child", w.rootId);
+    w.active("child");
+    await settle(200);
+    expect(w.mutations("pane split")).toHaveLength(0);
+  });
+
+  it("stops subscriptions and orchestration on dispose without closing panes", async () => {
+    const w = await world();
+    const { cleanup } = await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await settle(100);
+    await cleanup?.();
+    expect(w.listeners.size).toBe(0);
+    expect(w.mutations("pane close")).toHaveLength(0);
+  });
+
+  it("does not retry or touch anything further after an unknown split result", async () => {
+    const w = await world({ failSplit: true });
+    await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane split")).toHaveLength(1));
+    w.created("child-b", w.rootId);
+    w.active("child-b");
+    w.active("child");
+    await settle(300);
+    expect(w.mutations("pane split")).toHaveLength(1);
+    expect(w.mutations("pane run")).toHaveLength(0);
+    expect(w.mutations("pane close")).toHaveLength(0);
+  });
+
+  it("treats a missing completion as a failed attach and leaves the new pane isolated", async () => {
+    const w = await world({ onRun: "none" });
+    await w.startRoot({ completionTimeoutMs: 300 });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await settle(600);
+    // No evidence of ownership: the pane is neither closed nor re-split nor re-run.
+    expect(w.mutations("pane close")).toHaveLength(0);
+    w.active("child");
+    await settle(150);
+    expect(w.mutations("pane split")).toHaveLength(1);
+    expect(w.mutations("pane run")).toHaveLength(1);
+    expect(w.panes.has("child-pane-1")).toBe(true);
+  });
+
+  it("does not resurrect a deleted session", async () => {
+    const w = await world();
+    await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await settle(100);
+    w.sessions.delete("child");
+    w.emit("session.deleted", { sessionID: "child" });
+    await settle(150);
+    const splits = w.mutations("pane split").length;
+    w.active("child");
+    w.created("child", w.rootId);
+    w.active("child");
+    await settle(250);
+    expect(w.mutations("pane split")).toHaveLength(splits);
+    // Only the child's own pane may ever be closed.
+    for (const call of w.mutations("pane close")) expect(call.args).toContain("child-pane-1");
+  });
+});
+
+describe("Native management opt-in and profile gating", () => {
+  it("starts no management without an explicit auth profile", async () => {
+    const w = await world();
+    const env = { HERDR_CHILD_PANES_AUTH_PROFILE: "" };
+    await w.startRoot({}, env);
+    await settle(150);
+    expect(w.listeners.size).toBe(0);
+  });
+
+  it("starts no management for an unknown profile", async () => {
+    const w = await world();
+    await w.startRoot({}, { HERDR_CHILD_PANES_AUTH_PROFILE: "made-up-profile" });
+    await settle(150);
+    expect(w.listeners.size).toBe(0);
+  });
+
+  it("keeps the unverified product profile inert: no subscription and no Herdr mutation", async () => {
+    const w = await world();
+    await w.startRoot(
+      { authObservation: undefined },
+      { HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service" },
+    );
+    await settle(200);
+    expect(w.listeners.size).toBe(0);
+    w.created("child", w.rootId);
+    w.active("child");
+    await settle(200);
+    expect(w.mutations("pane split")).toHaveLength(0);
+    expect(w.mutations("pane run")).toHaveLength(0);
+  });
+
+  it("still denies every mutation when an approved profile's observation is unknown", async () => {
+    const w = await world();
+    await w.startRoot({ authObservation: async () => undefined });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await settle(300);
+    expect(w.mutations("pane split")).toHaveLength(0);
+    expect(w.mutations("pane run")).toHaveLength(0);
+  });
+});
+
+describe("Guarded adapters", () => {
+  async function adapters(options: { onRun?: "child" | "none"; maxPanes?: number } = {}) {
+    const w = await world({ onRun: options.onRun });
+    let runtime: RootRuntime | undefined;
+    // No auth profile env: the hook below is the only management, so nothing else runs.
+    const { root } = await w.startRoot(
+      {
+        startManagement: async (rt) => {
+          runtime = rt;
+          return () => undefined;
+        },
+      },
+      { HERDR_CHILD_PANES_AUTH_PROFILE: "" },
+    );
+    await vi.waitFor(() => expect(runtime).toBeDefined());
+    if (!runtime) throw new Error("runtime unavailable");
+    const created = createGuardedAdapters({
+      runtime,
+      herdr: w.herdr,
+      client: root.ctx.client,
+      workspaceID: null,
+      auth: fixtureAuth(runtime.owner),
+      completionTimeoutMs: 400,
+      completionPollMs: 20,
+      maxPanes: options.maxPanes ?? 2,
+      isStopped: () => false,
+    });
+    return { w, ...created };
+  }
+  const right = { paneId: "root", direction: "right" as const, ratio: 0.66, noFocus: true };
+
+  it("never sends credentials or commands through Herdr and never runs a bare command", async () => {
+    const { w, herdrClient } = await adapters();
+    expect(await herdrClient.splitPane({ ...right, env: { OPENCODE_PASSWORD: "x" } })).toBeNull();
+    expect(await herdrClient.splitPane({ ...right, command: "echo" })).toBeNull();
+    expect(await herdrClient.splitPane({ ...right, direction: "auto" })).toBeNull();
+    expect(await herdrClient.runInPane("root", "echo hi")).toBe(false);
+    expect(w.mutations("pane split")).toHaveLength(0);
+    expect(w.mutations("pane run")).toHaveLength(0);
+  });
+
+  it("confirms an attach only after the Root accepts the child's completion", async () => {
+    const { w, herdrClient, attachLauncher } = await adapters();
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    const attached = await attachLauncher.attach({
+      paneId: pane ?? "",
+      sessionId: "child",
+      serverUrl: new URL("http://127.0.0.1:3000/"),
+      directory: "/work",
+    });
+    expect(attached).toBe(true);
+    // Only the pane this Root launched and confirmed can be closed.
+    expect(await herdrClient.closePane("root")).toBe(false);
+    expect(await herdrClient.closePane("somebody-elses-pane")).toBe(false);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    expect(await herdrClient.closePane("child-pane-1")).toBe(true);
+    expect(w.mutations("pane close").map((call) => call.args[2])).toEqual(["child-pane-1"]);
+  });
+
+  it("fails an attach without a completion, refuses to close the unconfirmed pane, and counts it as occupied", async () => {
+    const { w, herdrClient, attachLauncher } = await adapters({ onRun: "none", maxPanes: 1 });
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    const attached = await attachLauncher.attach({
+      paneId: pane ?? "",
+      sessionId: "child",
+      serverUrl: new URL("http://127.0.0.1:3000/"),
+      directory: "/work",
+    });
+    expect(attached).toBe(false);
+    expect(await herdrClient.closePane("child-pane-1")).toBe(false);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    // The isolated pane still occupies capacity, so failures cannot pile up panes.
+    expect(await herdrClient.splitPane(right)).toBeNull();
+    expect(w.mutations("pane split")).toHaveLength(1);
+  });
+
+  it("refuses an attach for a pane this Root did not split", async () => {
+    const { w, attachLauncher } = await adapters();
+    const attached = await attachLauncher.attach({
+      paneId: "child-pane-9",
+      sessionId: "child",
+      serverUrl: new URL("http://127.0.0.1:3000/"),
+      directory: "/work",
+    });
+    expect(attached).toBe(false);
+    expect(w.mutations("pane run")).toHaveLength(0);
+  });
+});
