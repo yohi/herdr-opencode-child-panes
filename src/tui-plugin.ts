@@ -3,7 +3,6 @@ import { lookupAuthPolicy } from "./auth-catalog.js";
 import type { AuthObservation } from "./auth-profile.js";
 import { parseConfig } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
-import { readHerdrStatus } from "./herdr-status.js";
 import { createNativeManagement } from "./native-management.js";
 import { createPassiveManagement } from "./passive-attach.js";
 import { createPassiveStorageChannel } from "./passive-channel.js";
@@ -14,6 +13,7 @@ import {
   showExistingPassiveSession,
 } from "./passive-existing.js";
 import { decodePassiveTarget } from "./passive-target.js";
+import { createDefaultRootAuthObservation } from "./root-auth-observation.js";
 import { createRootEvidenceProvider, startRootEvidenceResponder } from "./root-evidence.js";
 import { createRootObserver } from "./root-observer.js";
 import { type RootRuntime, type RootRuntimeController, createRootRuntime } from "./root-runtime.js";
@@ -42,24 +42,13 @@ export interface TuiDependencies {
    */
   readonly startManagement?: (runtime: RootRuntime) => Management | Promise<Management>;
   /**
-   * Non-secret authentication observations the Root can make itself. The default only
-   * reads Herdr's version and protocol and reports credential state as unknown, which
-   * the auth profile gate denies; a source for the rest is a separate integration step.
+   * Non-secret authentication observations for the Guard. The default is the real
+   * Root observation (public service discovery plus authenticated and anonymous
+   * read-only probes); tests and isolated verification may substitute it.
    */
   readonly authObservation?: () => Promise<Omit<AuthObservation, "server"> | undefined>;
   readonly completionTimeoutMs?: number;
   readonly completionPollMs?: number;
-}
-
-async function defaultObservation(): Promise<Omit<AuthObservation, "server"> | undefined> {
-  const status = await readHerdrStatus();
-  if (!status) return;
-  return {
-    herdrVersion: status.version,
-    protocolVersion: status.protocol,
-    credential: "unknown",
-    authentication: "unknown",
-  };
 }
 
 /**
@@ -82,7 +71,7 @@ function resolveManagement(
     herdr,
     config: parseConfig(env),
     profile,
-    observation: deps.authObservation ?? defaultObservation,
+    observation: deps.authObservation ?? createDefaultRootAuthObservation(ctx),
     completionTimeoutMs: deps.completionTimeoutMs,
     completionPollMs: deps.completionPollMs,
   });
