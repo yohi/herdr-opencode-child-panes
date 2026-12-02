@@ -178,10 +178,7 @@ export function createTargetGuardedHerdrClient(deps: {
     return validateTargetEvidence(await deps.childEvidence(paneId), paneId);
   }
   async function closeTarget(paneId: string): Promise<ChildEvidence | undefined> {
-    return validateTargetEvidence(
-      await (deps.closeEvidence ?? deps.childEvidence)(paneId),
-      paneId,
-    );
+    return validateTargetEvidence(await (deps.closeEvidence ?? deps.childEvidence)(paneId), paneId);
   }
   async function targetMatches(
     paneId: string,
@@ -284,7 +281,9 @@ export function createTargetGuardedHerdrClient(deps: {
           if (authority && !startup) return { status: "rejected", reason: "startup-invalid" };
           const getProof = captured.kind === "close" ? closeTarget : child;
           const proof =
-            authority || captured.paneId === root.paneId ? undefined : await getProof(captured.paneId);
+            authority || captured.paneId === root.paneId
+              ? undefined
+              : await getProof(captured.paneId);
           const paneProof = startup?.pane ?? proof;
           if (
             (captured.paneId !== root.paneId && !paneProof) ||

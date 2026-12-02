@@ -203,12 +203,7 @@ export function createRootRuntime(input: {
         targets.set(target.launchId, target);
         launchByPane.set(target.pane.paneId, target.launchId);
         const tracked = await track(target.launchId);
-        if (
-          !tracked ||
-          stopped ||
-          retiredIssues.has(issueToken) ||
-          !targets.has(target.launchId)
-        ) {
+        if (!tracked || stopped || retiredIssues.has(issueToken) || !targets.has(target.launchId)) {
           revokeLaunch(target.pane.paneId, target.launchId);
           return;
         }
