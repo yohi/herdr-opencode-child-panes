@@ -146,6 +146,14 @@ async function observe(
       (location.workspaceID ?? null) === target.child.location.workspaceID,
     "location-mismatch",
   );
+  return observeAncestry(input, target, matches);
+}
+
+async function observeAncestry(
+  input: TargetObservationInput,
+  target: PassiveTarget,
+  matches: (evidence: PassiveTarget | undefined) => boolean,
+): Promise<string> {
   const visited = new Set<string>();
   const chain: Array<[string, number, string | null]> = [];
   let id = target.child.sessionId;

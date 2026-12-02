@@ -40,7 +40,7 @@ function evaluateAuthProfile(
   observation: AuthObservation | undefined,
 ): AuthDecision {
   const policy = lookupAuthPolicy(id);
-  if (!policy || policy.verification !== "VERIFIED" || !policy.evidence.trim())
+  if (!policy?.evidence.trim() || policy.verification !== "VERIFIED")
     return { allowed: false, reason: "unverified" };
   if (policy.adoption !== "APPROVED") return { allowed: false, reason: "not-approved" };
   if (!observation) return { allowed: false, reason: "auth-unknown" };
@@ -62,11 +62,10 @@ function evaluateAuthProfile(
   }
   const server = observation.server;
   if (
-    !server ||
-    server.pid !== expected.pid ||
-    server.version !== expected.version ||
-    server.canonicalUrl !== expected.canonicalUrl ||
-    server.version !== policy.opencodeVersion
+    server?.pid !== expected.pid ||
+    server?.version !== expected.version ||
+    server?.canonicalUrl !== expected.canonicalUrl ||
+    server?.version !== policy.opencodeVersion
   )
     return { allowed: false, reason: "server-mismatch" };
   if (

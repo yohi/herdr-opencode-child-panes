@@ -21,11 +21,11 @@ export function createPassiveStorageChannel(
       initial: { value: null as unknown },
     });
     return {
-      async read(): Promise<unknown> {
+      read(): Promise<unknown> {
         try {
-          return JSON.parse(JSON.stringify(state.value));
+          return Promise.resolve(structuredClone(state.value));
         } catch {
-          return undefined;
+          return Promise.resolve(undefined);
         }
       },
       async write(value: unknown): Promise<void> {
@@ -40,7 +40,7 @@ export function createPassiveStorageChannel(
   const status = slot("status");
   function target(value: unknown): PassiveTarget {
     const parsed = decodePassiveTargetShape(JSON.stringify(value));
-    if (!parsed || parsed.launchId !== launchId) throw new Error("invalid target");
+    if (parsed?.launchId !== launchId) throw new Error("invalid target");
     return parsed;
   }
   return {
@@ -57,7 +57,9 @@ export function createPassiveStorageChannel(
         if (!value || typeof value !== "object" || Array.isArray(value)) return;
         const pulse = value as Record<string, unknown>;
         if (
-          Object.keys(pulse).sort().join(",") !== "expiresAt,observedAt,target" ||
+          Object.keys(pulse)
+            .sort((left, right) => left.localeCompare(right))
+            .join(",") !== "expiresAt,observedAt,target" ||
           typeof pulse.observedAt !== "number" ||
           !Number.isFinite(pulse.observedAt) ||
           typeof pulse.expiresAt !== "number" ||

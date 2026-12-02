@@ -16,7 +16,7 @@ const identity = z
     (value) =>
       value.trim() === value &&
       [...value].every((character) => {
-        const code = character.charCodeAt(0);
+        const code = character.codePointAt(0) ?? 0;
         return code >= 32 && code !== 127;
       }),
   );

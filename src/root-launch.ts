@@ -148,8 +148,9 @@ export function createRootLaunchRegistry(owner: Owner) {
         if (typeof state !== "object" || state === null || Array.isArray(state)) return;
         const item = state as Record<string, unknown>;
         if (
-          Object.keys(item).sort().join(",") !==
-            "expiresAt,observedAt,routeSessionId,target,version" ||
+          Object.keys(item)
+            .sort((left, right) => left.localeCompare(right))
+            .join(",") !== "expiresAt,observedAt,routeSessionId,target,version" ||
           item.version !== 1 ||
           item.routeSessionId !== record.child.sessionId ||
           JSON.stringify(item.target) !== JSON.stringify(record) ||
@@ -230,7 +231,9 @@ export function createRootLaunchRegistry(owner: Owner) {
           return false;
         const item = completion as Record<string, unknown>;
         if (
-          Object.keys(item).sort().join(",") !== "completedAt,target,version" ||
+          Object.keys(item)
+            .sort((left, right) => left.localeCompare(right))
+            .join(",") !== "completedAt,target,version" ||
           item.version !== 1 ||
           typeof item.completedAt !== "number" ||
           !Number.isFinite(item.completedAt) ||

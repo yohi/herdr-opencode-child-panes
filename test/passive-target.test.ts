@@ -55,6 +55,16 @@ describe("non-secret passive target input", () => {
     expect(boundary.decodePassiveTarget(JSON.stringify(target), now)).toEqual(target);
   });
 
+  it("accepts supplementary-plane identity characters", () => {
+    const unicodeTarget = { ...target, launchId: "launch-😀" };
+    expect(boundary.decodePassiveTarget(JSON.stringify(unicodeTarget), now)).toEqual(unicodeTarget);
+  });
+
+  it("rejects control characters in identity fields", () => {
+    const invalidTarget = { ...target, launchId: "launch-\u0001" };
+    expect(boundary.decodePassiveTarget(JSON.stringify(invalidTarget), now)).toBeUndefined();
+  });
+
   it("rejects an unserializable correlation reference without throwing", () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
@@ -342,6 +352,13 @@ it.skipIf(process.platform !== "linux")(
           observations,
         ),
       ).toBe(false);
+      expect(
+        await registry.confirm(
+          issued.launchId,
+          async () => ({ ...completion, extra: true }),
+          observations,
+        ),
+      ).toBe(false);
       expect(await registry.confirm(issued.launchId, channel.readCompletion, observations)).toBe(
         true,
       );
@@ -399,6 +416,12 @@ it.skipIf(process.platform !== "linux")(
       const statusSlot = [...stores.entries()].find(([key]) => key.endsWith("-status"))?.[1];
       if (!statusSlot) throw new Error("status slot missing");
       const savedStatus = structuredClone(statusSlot);
+      const validStatus = await channel.readStatus();
+      if (!validStatus || typeof validStatus !== "object" || Array.isArray(validStatus))
+        throw new Error("status missing");
+      Object.assign(statusSlot, { value: { ...validStatus, extra: true } });
+      expect(await provider(issued.pane.paneId)).toBeUndefined();
+      Object.assign(statusSlot, savedStatus);
       Object.assign(statusSlot, { value: { invalid: true } });
       expect(await provider(issued.pane.paneId)).toBeUndefined();
       Object.assign(statusSlot, savedStatus);

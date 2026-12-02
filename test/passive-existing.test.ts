@@ -133,31 +133,36 @@ describe("existing-only passive attachment", () => {
     expect((await boundary.showExistingPassiveSession(args)).status).toBe("attached");
   });
 
-  it.each(["server", "pane", "missing", "cycle", "incarnation", "location", "evidence"])(
-    "rejects %s before navigation",
-    async (which) => {
-      const { args, sessions, navigate, child } = setup();
-      if (which === "server")
-        args.client.server.info.mockResolvedValue({
-          pid: 13,
-          version: "2.3.2",
-          urls: ["http://127.0.0.1:3000/"],
-        });
-      if (which === "pane")
-        args.paneClient.getPane.mockResolvedValue({
-          status: "found",
-          pane: { pane_id: "p", terminal_id: "wrong", workspace_id: "w", tab_id: "tab" },
-        });
-      if (which === "missing") sessions.delete("root");
-      if (which === "cycle") child().parentID = "child";
-      if (which === "incarnation") child().time.created = 55;
-      if (which === "location") child().location.directory = "/elsewhere";
-      if (which === "evidence")
-        args.launchEvidence.mockResolvedValue({ ...setup().target, ownerGeneration: "other" });
-      expect((await boundary.showExistingPassiveSession(args)).status).not.toBe("attached");
-      expect(navigate).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    ["server", "server-mismatch"],
+    ["pane", "pane-mismatch"],
+    ["missing", "session-missing"],
+    ["cycle", "ancestry-cycle"],
+    ["incarnation", "child-mismatch"],
+    ["location", "location-mismatch"],
+    ["evidence", "launch-invalid"],
+  ])("rejects %s before navigation with the original reason", async (which, reason) => {
+    const { args, sessions, navigate, child } = setup();
+    if (which === "server")
+      args.client.server.info.mockResolvedValue({
+        pid: 13,
+        version: "2.3.2",
+        urls: ["http://127.0.0.1:3000/"],
+      });
+    if (which === "pane")
+      args.paneClient.getPane.mockResolvedValue({
+        status: "found",
+        pane: { pane_id: "p", terminal_id: "wrong", workspace_id: "w", tab_id: "tab" },
+      });
+    if (which === "missing") sessions.delete("root");
+    if (which === "cycle") child().parentID = "child";
+    if (which === "incarnation") child().time.created = 55;
+    if (which === "location") child().location.directory = "/elsewhere";
+    if (which === "evidence")
+      args.launchEvidence.mockResolvedValue({ ...setup().target, ownerGeneration: "other" });
+    expect(await boundary.showExistingPassiveSession(args)).toEqual({ status: "rejected", reason });
+    expect(navigate).not.toHaveBeenCalled();
+  });
 
   it("rejects a recreated session after navigation and cannot retry", async () => {
     const { args, child, navigate } = setup();
