@@ -125,6 +125,7 @@ export async function acquireGuard(options: {
   }
   const expected = identity(observation);
   if (!observation || !expected) return;
+  const lockedBinding = structuredClone(observation);
   const recoveryRoot = resolveRecoveryRoot(options.recoveryHome ?? passwdHome());
   if (!recoveryRoot) return;
   let directory: string;
@@ -225,7 +226,10 @@ export async function acquireGuard(options: {
   return {
     markerPath,
     generation: generation.id,
-    binding: structuredClone(observation),
+    binding: structuredClone(lockedBinding),
+    getBinding(): RootObservation {
+      return structuredClone(lockedBinding);
+    },
     validate,
     isAccepting(): boolean {
       return !closing && !released;

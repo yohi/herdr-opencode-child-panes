@@ -1,7 +1,14 @@
 import { createAsyncQueue } from "./async-queue.js";
+import { type AuthRequest, checkAuthProfile } from "./auth-profile.js";
+export { checkAuthProfile } from "./auth-profile.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import { type MutationResult, classifyMutation } from "./mutation-result.js";
 import type { ShutdownEvidence, acquireGuard } from "./ownership-guard.js";
+import {
+  type StartupAuthority,
+  checkStartupAuthority,
+  consumeStartupAuthority,
+} from "./root-launch.js";
 
 type Operation = "split" | "run" | "resize" | "close";
 
@@ -56,6 +63,33 @@ export function createGuardedHerdrClient(deps: {
 
 type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
 type TypedClient = ReturnType<typeof createTypedHerdrClient>;
+function sameChildIdentity(left: ChildEvidence | undefined, right: ChildEvidence): boolean {
+  if (!left) return false;
+  const { expiresAt: _leftExpiry, ...leftIdentity } = left;
+  const { expiresAt: _rightExpiry, ...rightIdentity } = right;
+  return JSON.stringify(leftIdentity) === JSON.stringify(rightIdentity);
+}
+const verifiedSplits = new WeakMap<
+  object,
+  { readonly owner: Owner; readonly snapshot: string; readonly authProfile?: string }
+>();
+
+/** In-process provenance only; cloned, modified or foreign-owner results are not accepted. */
+export function isVerifiedGuardedSplit(
+  owner: Owner,
+  result: MutationResult<TypedMutationEvidence>,
+): boolean {
+  const proof = verifiedSplits.get(result);
+  return proof?.owner === owner && proof.snapshot === JSON.stringify(result);
+}
+
+export function guardedSplitAuthProfile(
+  owner: Owner,
+  result: MutationResult<TypedMutationEvidence>,
+): string | undefined {
+  if (!isVerifiedGuardedSplit(owner, result)) return;
+  return verifiedSplits.get(result)?.authProfile;
+}
 
 export interface ChildEvidence {
   readonly rootSessionId: string;
@@ -93,6 +127,21 @@ export function createTargetGuardedHerdrClient(deps: {
   const requests = new Set<Promise<unknown>>();
   let shutdownPromise: Promise<"released" | "retained" | "pending"> | undefined;
   const root = deps.owner.binding.pane;
+  async function authValid(auth: AuthRequest | undefined): Promise<boolean> {
+    if (!auth || typeof auth.profile !== "string" || typeof auth.observe !== "function")
+      return false;
+    try {
+      const binding = deps.owner.getBinding();
+      const expected = {
+        pid: binding.server.pid,
+        version: binding.server.version,
+        canonicalUrl: binding.server.urls[0] ?? "",
+      };
+      return checkAuthProfile(auth.profile, expected, await auth.observe()).allowed;
+    } catch {
+      return false;
+    }
+  }
   async function child(paneId: string): Promise<ChildEvidence | undefined> {
     const proof = await deps.childEvidence(paneId);
     if (
@@ -121,7 +170,10 @@ export function createTargetGuardedHerdrClient(deps: {
       return;
     return structuredClone(proof);
   }
-  async function targetMatches(paneId: string, proof?: ChildEvidence): Promise<boolean> {
+  async function targetMatches(
+    paneId: string,
+    proof?: Pick<ChildEvidence, "terminalId" | "workspaceId" | "tabId">,
+  ): Promise<boolean> {
     const target = await deps.client.getPane(paneId);
     const expected = proof ?? (paneId === root.paneId ? root : undefined);
     return (
@@ -161,6 +213,23 @@ export function createTargetGuardedHerdrClient(deps: {
     return true;
   }
   return {
+    executeStartup(
+      input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
+      authority: StartupAuthority,
+      auth?: AuthRequest,
+    ): Promise<MutationResult<TypedMutationEvidence>> {
+      if (!authority || typeof authority !== "object")
+        return Promise.resolve({ status: "rejected", reason: "startup-invalid" });
+      return this.execute(input, authority, auth);
+    },
+    executeAttachSplit(
+      input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
+      auth: AuthRequest,
+    ): Promise<MutationResult<TypedMutationEvidence>> {
+      if (input.kind !== "split")
+        return Promise.resolve({ status: "rejected", reason: "invalid-input" });
+      return this.execute(input, undefined, auth, true);
+    },
     shutdown(provideEvidence?: () => Promise<ShutdownEvidence | undefined>) {
       if (!shutdownPromise) {
         stopping = true;
@@ -174,26 +243,38 @@ export function createTargetGuardedHerdrClient(deps: {
     },
     execute(
       input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
+      authority?: StartupAuthority,
+      auth?: AuthRequest,
+      requireAuth = false,
     ): Promise<MutationResult<TypedMutationEvidence>> {
       // The caller keeps ownership of the object it passed; capture it
       // synchronously so a later mutation cannot change the matched target or
       // the dispatched content.
       const captured = structuredClone(input);
+      const capturedAuth = auth && { profile: auth.profile, observe: auth.observe };
       if (stopping || !deps.owner.reserveRequest())
         return Promise.resolve({ status: "rejected", reason: "stopping" });
       const request = queue
         .enqueue<MutationResult<TypedMutationEvidence>>(async () => {
           if (stopping || blocked || !(await deps.owner.validate(captured.generation)))
             return { status: "rejected", reason: "owner-invalid" };
+          if ((authority || requireAuth) && !(await authValid(capturedAuth)))
+            return { status: "rejected", reason: "auth-denied" };
           if (
             captured.paneId === root.paneId &&
             (captured.kind === "run" || captured.kind === "close")
           )
             return { status: "rejected", reason: "unverified-target" };
-          const proof = captured.paneId === root.paneId ? undefined : await child(captured.paneId);
+          const startup =
+            authority &&
+            checkStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile);
+          if (authority && !startup) return { status: "rejected", reason: "startup-invalid" };
+          const proof =
+            authority || captured.paneId === root.paneId ? undefined : await child(captured.paneId);
+          const paneProof = startup?.pane ?? proof;
           if (
-            (captured.paneId !== root.paneId && !proof) ||
-            !(await targetMatches(captured.paneId, proof)) ||
+            (captured.paneId !== root.paneId && !paneProof) ||
+            !(await targetMatches(captured.paneId, paneProof)) ||
             (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
             !(await deps.owner.validate(captured.generation))
           )
@@ -205,8 +286,8 @@ export function createTargetGuardedHerdrClient(deps: {
             const fresh = proof && (await child(captured.paneId));
             if (
               !(await deps.owner.validate(captured.generation)) ||
-              (proof && JSON.stringify(fresh) !== JSON.stringify(proof)) ||
-              !(await targetMatches(captured.paneId, proof)) ||
+              (proof && !sameChildIdentity(fresh, proof)) ||
+              !(await targetMatches(captured.paneId, paneProof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
               !(await deps.owner.validate(captured.generation)) ||
               stopping ||
@@ -217,6 +298,24 @@ export function createTargetGuardedHerdrClient(deps: {
               (proof && proof.expiresAt <= Date.now())
             )
               return { status: "rejected", reason: "precondition-lost" };
+            if ((authority || requireAuth) && !(await authValid(capturedAuth))) {
+              settled = true;
+              return { status: "rejected", reason: "auth-denied" };
+            }
+            if (
+              !(await deps.owner.validate(captured.generation)) ||
+              stopping ||
+              !deps.owner.isAccepting() ||
+              (proof && proof.expiresAt <= Date.now())
+            )
+              return { status: "rejected", reason: "precondition-lost" };
+            if (
+              authority &&
+              !consumeStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile)
+            ) {
+              settled = true;
+              return { status: "rejected", reason: "startup-consumed" };
+            }
             const result = await deps.client.mutate(captured, async (evidence) => {
               if (captured.kind === "split") {
                 if (
@@ -235,12 +334,12 @@ export function createTargetGuardedHerdrClient(deps: {
               }
               if (captured.kind === "close")
                 return (await deps.client.getPane(captured.paneId)).status === "absent";
-              return targetMatches(captured.paneId, proof);
+              return targetMatches(captured.paneId, paneProof);
             });
             if (
               !(await deps.owner.validate(captured.generation)) ||
               ((captured.kind !== "close" || result.status !== "applied") &&
-                !(await targetMatches(captured.paneId, proof))) ||
+                !(await targetMatches(captured.paneId, paneProof))) ||
               (captured.kind === "close" &&
                 result.status === "applied" &&
                 (await deps.client.getPane(captured.paneId)).status !== "absent") ||
@@ -249,12 +348,18 @@ export function createTargetGuardedHerdrClient(deps: {
               // generation and verified pane absence (B01 result contract, F-002).
               ((captured.kind !== "close" || result.status !== "applied") &&
                 proof &&
-                JSON.stringify(await child(captured.paneId)) !== JSON.stringify(proof)) ||
+                !sameChildIdentity(await child(captured.paneId), proof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
               !(await deps.owner.validate(captured.generation))
             )
               return { status: "unknown", reason: "identity-lost" };
             settled = result.status !== "unknown";
+            if (captured.kind === "split" && result.status === "applied")
+              verifiedSplits.set(result, {
+                owner: deps.owner,
+                snapshot: JSON.stringify(result),
+                ...(requireAuth && capturedAuth ? { authProfile: capturedAuth.profile } : {}),
+              });
             return result;
           } catch {
             return { status: "unknown", reason: "operation-failed" };

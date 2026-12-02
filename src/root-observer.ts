@@ -2,6 +2,17 @@ import type { Plugin } from "@opencode/plugin/tui";
 import type { RootObservation } from "./ownership-guard.js";
 import type { PaneInfo } from "./types.js";
 
+export { buildPassiveTuiCommand, createPassiveManagement } from "./passive-attach.js";
+export { createRootLaunchRegistry } from "./root-launch.js";
+export { consumePassiveTarget } from "./passive-replay.js";
+export {
+  buildPassiveTargetCommand,
+  correlatePassiveTarget,
+  decodePassiveTarget,
+  encodePassiveTarget,
+  issuePassiveTarget,
+} from "./passive-target.js";
+
 type Route = ReturnType<Plugin.Context["ui"]["router"]["current"]>;
 type Server = Pick<
   Awaited<ReturnType<Plugin.Context["client"]["server"]["info"]>>,

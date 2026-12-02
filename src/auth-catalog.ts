@@ -1,0 +1,47 @@
+export type VerificationStatus = "VERIFIED" | "UNVERIFIED" | "REJECTED";
+export type AdoptionStatus = "APPROVED" | "NOT_APPROVED";
+
+export interface AuthPolicy {
+  readonly verification: VerificationStatus;
+  readonly adoption: AdoptionStatus;
+  readonly opencodeVersion: string;
+  readonly herdrVersion: string;
+  readonly protocolVersion: number;
+  readonly credentialRequired: boolean;
+  readonly evidence: string;
+}
+
+// Product policy is fixed in code, not supplied by configuration or the caller.
+const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
+  "socket-password": Object.freeze({
+    verification: "UNVERIFIED",
+    adoption: "NOT_APPROVED",
+    opencodeVersion: "2.3.2",
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credentialRequired: true,
+    evidence: "task-0-p02-p06-candidate-only",
+  }),
+  "cli-env-password": Object.freeze({
+    verification: "REJECTED",
+    adoption: "NOT_APPROVED",
+    opencodeVersion: "2.3.2",
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credentialRequired: true,
+    evidence: "task-0-p02-argv-exposure",
+  }),
+  unauthenticated: Object.freeze({
+    verification: "UNVERIFIED",
+    adoption: "NOT_APPROVED",
+    opencodeVersion: "2.3.2",
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credentialRequired: false,
+    evidence: "task-0-unauthenticated-not-run",
+  }),
+});
+
+export function lookupAuthPolicy(id: unknown): AuthPolicy | undefined {
+  return typeof id === "string" && Object.hasOwn(policies, id) ? policies[id] : undefined;
+}
