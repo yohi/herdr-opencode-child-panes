@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { runCommand } from "./run-command.js";
 
 export interface HerdrStatus {
   readonly version: string;
@@ -14,11 +14,7 @@ export function parseHerdrStatus(text: string): HerdrStatus | undefined {
 }
 
 function defaultRun(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile("herdr", ["status", "server"], { encoding: "utf8", timeout: 3_000 }, (error, out) =>
-      error ? reject(error) : resolve(out),
-    );
-  });
+  return runCommand("herdr", ["status", "server"], 3_000);
 }
 
 /** Read-only observation of the running Herdr server's version and private protocol. */

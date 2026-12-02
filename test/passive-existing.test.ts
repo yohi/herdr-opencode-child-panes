@@ -107,6 +107,16 @@ function setup() {
 }
 
 describe("existing-only passive attachment", () => {
+  it("accepts the server info URL a real server advertises without a trailing slash", async () => {
+    const { args } = setup();
+    args.client.server.info = vi.fn(async () => ({
+      pid: 12,
+      version: "2.3.2",
+      urls: ["http://127.0.0.1:3000"],
+    }));
+    expect((await boundary.showExistingPassiveSession(args)).status).toBe("attached");
+  });
+
   it("navigates an existing child only once using the real launch consumer", async () => {
     const { args, navigate, target } = setup();
     const result = await boundary.showExistingPassiveSession(args);

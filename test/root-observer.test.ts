@@ -15,11 +15,21 @@ describe("public root observer", () => {
       context: { herdrSession: "h", socketPath: "/s", paneId: "p", passive: false },
     });
     expect(await observe()).toMatchObject({
-      server,
+      server: { ...server, urls: ["http://127.0.0.1:3000/"] },
       route: "root",
       session: { id: "root", created: 123, parent: null },
       pane: { terminalId: "t" },
     });
+  });
+  it("canonicalises the server URL a real server advertises without a trailing slash", async () => {
+    const observe = createRootObserver({
+      route: () => ({ type: "session", sessionID: "root" }),
+      serverInfo: async () => ({ ...server, urls: ["http://127.0.0.1:49374"] }),
+      sessionGet: async () => session,
+      paneGet: async () => pane,
+      context: { herdrSession: "h", socketPath: "/s", paneId: "p", passive: false },
+    });
+    expect((await observe())?.server.urls[0]).toBe("http://127.0.0.1:49374/");
   });
   it("rejects a changed route, non-root or missing pane identity", async () => {
     let route = "root";

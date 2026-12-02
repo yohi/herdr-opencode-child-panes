@@ -10,6 +10,7 @@ import type { ChildOwnershipResolver } from "./ownership-resolver.js";
 import { createPaneOrchestrator } from "./pane-orchestrator.js";
 import { buildPassiveTargetCommand } from "./passive-target.js";
 import type { RootRuntime } from "./root-runtime.js";
+import { canonicalServerUrl } from "./server-url.js";
 import type { HerdrChildPanesConfig, HerdrClient } from "./types.js";
 import { type V2Event, normalizeV2Event } from "./v2-events.js";
 
@@ -254,7 +255,11 @@ export function createNativeManagement(
         ]);
         if (!rest) return;
         return {
-          server: { pid: info.pid, version: info.version, canonicalUrl: info.urls[0] ?? "" },
+          server: {
+            pid: info.pid,
+            version: info.version,
+            canonicalUrl: canonicalServerUrl(info.urls[0]) ?? "",
+          },
           ...rest,
         };
       },

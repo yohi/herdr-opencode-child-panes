@@ -111,6 +111,24 @@ describe("Candidate A passive child launch planning", () => {
     expect(plan?.environment.AWS_SECRET_ACCESS_KEY).toBeUndefined();
   });
 
+  it("accepts the registered service and server info URLs a real server advertises without a trailing slash", async () => {
+    const bare = target.server.canonicalUrl.replace(/\/$/, "");
+    const plan = await buildPassiveChildLaunch({
+      encodedTarget,
+      environment: parentEnv,
+      launchEvidence: async () => target,
+      verifyPane: async () => true,
+      consumeLaunch: async () => true,
+      discover: async () => ({ ...endpoint, url: bare }),
+      inspect: async () => ({ ...serverInfo, urls: [bare] }),
+    });
+    expect(plan?.args).toEqual([
+      target.child.location.directory,
+      "--server",
+      target.server.canonicalUrl,
+    ]);
+  });
+
   it.each([
     ["missing registered service", undefined, serverInfo],
     ["different local endpoint", { ...endpoint, url: "http://127.0.0.1:4000/" }, serverInfo],

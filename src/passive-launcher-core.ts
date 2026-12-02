@@ -4,6 +4,7 @@ import {
   decodePassiveTarget,
   encodePassiveTarget,
 } from "./passive-target.js";
+import { canonicalServerUrl } from "./server-url.js";
 
 export interface DiscoveredServiceEndpoint {
   readonly url: string;
@@ -140,8 +141,8 @@ export async function buildPassiveChildLaunch(
     const endpoint = await input.discover(target.server.version);
     if (
       !endpoint ||
-      endpoint.url !== target.server.canonicalUrl ||
-      !isLoopbackCanonicalUrl(endpoint.url) ||
+      canonicalServerUrl(endpoint.url) !== target.server.canonicalUrl ||
+      !isLoopbackCanonicalUrl(target.server.canonicalUrl) ||
       endpoint.auth?.type !== "basic" ||
       endpoint.auth.username !== "opencode" ||
       typeof endpoint.auth.password !== "string" ||
@@ -153,7 +154,7 @@ export async function buildPassiveChildLaunch(
     if (
       info.pid !== target.server.pid ||
       info.version !== target.server.version ||
-      info.urls[0] !== target.server.canonicalUrl
+      canonicalServerUrl(info.urls[0]) !== target.server.canonicalUrl
     )
       return;
     const fresh = await input.launchEvidence?.();

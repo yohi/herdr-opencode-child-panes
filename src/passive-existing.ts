@@ -8,6 +8,7 @@ import {
   decodePassiveTarget,
   decodePassiveTargetShape,
 } from "./passive-target.js";
+import { canonicalServerUrl } from "./server-url.js";
 
 type Context = Plugin.Context;
 type Session = Awaited<ReturnType<Context["client"]["session"]["get"]>>;
@@ -125,7 +126,7 @@ async function observe(
   requireCondition(
     info.pid === target.server.pid &&
       info.version === target.server.version &&
-      info.urls[0] === target.server.canonicalUrl,
+      canonicalServerUrl(info.urls[0]) === target.server.canonicalUrl,
     "server-mismatch",
   );
   const context = input.paneContext;
