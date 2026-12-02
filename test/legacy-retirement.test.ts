@@ -1,0 +1,42 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const root = resolve(import.meta.dirname, "..");
+const read = (file: string) => readFileSync(resolve(root, file), "utf8");
+
+/** Modules that make up the product's pane-management path. */
+const PRODUCT_MODULES = [
+  "src/tui.ts",
+  "src/tui-plugin.ts",
+  "src/native-management.ts",
+  "src/root-runtime.ts",
+  "src/root-evidence.ts",
+  "src/v2-plugin.ts",
+];
+
+describe("legacy attach path stays retired", () => {
+  it.each(PRODUCT_MODULES)(
+    "%s never builds the legacy launcher or an unguarded Herdr client",
+    (file) => {
+      const source = read(file);
+      expect(source).not.toMatch(/createAttachLauncher|buildAttachCommand|createHerdrClient\s*\(/);
+      // No CLI session attach and no credential copying into commands or Herdr env.
+      expect(source).not.toMatch(/--session/);
+      expect(source).not.toMatch(/OPENCODE_SERVER_(?:PASSWORD|USERNAME)/);
+    },
+  );
+
+  it("only the guarded client can mutate Herdr from the product path", () => {
+    for (const file of ["src/native-management.ts", "src/tui-plugin.ts", "src/root-runtime.ts"]) {
+      // The typed client's raw `mutate` is reachable only through the target guard.
+      expect(read(file)).not.toMatch(/\.mutate\s*\(/);
+    }
+  });
+
+  it("keeps the server entry from touching the event API or Herdr", () => {
+    const source = read("src/v2-plugin.ts");
+    expect(source).not.toMatch(/\.subscribe\s*\(/);
+    expect(source).not.toMatch(/herdr-client|pane-orchestrator|attach-launcher/);
+  });
+});
