@@ -524,6 +524,21 @@ describe("Guarded adapters", () => {
     return { w, registry, runtime, ...created };
   }
   const right = { paneId: "root", direction: "right" as const, ratio: 0.66, noFocus: true };
+  async function verifiedSplit(runtime: RootRuntime) {
+    const result = await runtime.guarded.executeAttachSplit(
+      {
+        kind: "split",
+        paneId: "root",
+        direction: "right",
+        ratio: 0.66,
+        noFocus: true,
+        generation: runtime.owner.generation,
+      },
+      fixtureAuth(runtime.owner),
+    );
+    if (result.status !== "applied") throw new Error("guarded split unavailable");
+    return result;
+  }
 
   it("never sends credentials or commands through Herdr and never runs a bare command", async () => {
     const { w, herdrClient } = await adapters();
@@ -559,6 +574,59 @@ describe("Guarded adapters", () => {
     expect(w.mutations("pane close")).toHaveLength(0);
     expect(await herdrClient.closePane("child-pane-1")).toBe(true);
     expect(w.mutations("pane close").map((call) => call.args[2])).toEqual(["child-pane-1"]);
+  });
+
+  it("does not leave launch authority after the first Root evidence pulse fails", async () => {
+    const { runtime } = await adapters();
+    const split = await verifiedSplit(runtime);
+    const publish = vi.spyOn(runtime.registry, "publishEvidence").mockResolvedValue(false);
+
+    const target = await runtime.issueLaunch(
+      split,
+      { sessionId: "child", incarnation: 20, location: { directory: "/work", workspaceID: null } },
+      "launch-generation",
+    );
+
+    expect(target).toBeUndefined();
+    const launchId = publish.mock.calls[0]?.[0];
+    expect(launchId).toBeDefined();
+    if (!launchId) throw new Error("launch was not issued");
+    expect(await runtime.registry.launchEvidence(launchId)).toBeUndefined();
+    expect(await runtime.registry.startupAuthority(launchId)).toBeUndefined();
+  });
+
+  it("revokes a launch retired while Root issuance is still resolving", async () => {
+    const { runtime } = await adapters();
+    const split = await verifiedSplit(runtime);
+    const originalIssue = runtime.registry.issue.bind(runtime.registry);
+    let releaseIssue: (() => void) | undefined;
+    let resolveTarget: ((target: Awaited<ReturnType<typeof originalIssue>>) => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      releaseIssue = resolve;
+    });
+    const targetReady = new Promise<Awaited<ReturnType<typeof originalIssue>>>((resolve) => {
+      resolveTarget = resolve;
+    });
+    vi.spyOn(runtime.registry, "issue").mockImplementationOnce(async (...args) => {
+      const target = await originalIssue(...args);
+      resolveTarget?.(target);
+      await held;
+      return target;
+    });
+
+    const issuing = runtime.issueLaunch(
+      split,
+      { sessionId: "child", incarnation: 20, location: { directory: "/work", workspaceID: null } },
+      "launch-generation",
+    );
+    const target = await targetReady;
+    if (!target) throw new Error("launch target unavailable");
+    runtime.retire(target.pane.paneId);
+    releaseIssue?.();
+
+    expect(await issuing).toBeUndefined();
+    expect(await runtime.registry.launchEvidence(target.launchId)).toBeUndefined();
+    expect(await runtime.registry.startupAuthority(target.launchId)).toBeUndefined();
   });
 
   it("rejects an attach when shutdown starts during the final child evidence read", async () => {

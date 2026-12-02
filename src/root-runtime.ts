@@ -57,6 +57,8 @@ export function createRootRuntime(input: {
   const launchByPane = new Map<string, string>();
   const channels = new Map<string, ReturnType<typeof createPassiveStorageChannel>>();
   const timers = new Map<string, ReturnType<typeof setInterval>>();
+  const issuingByPane = new Map<string, Set<symbol>>();
+  const retiredIssues = new Set<symbol>();
   let stopped = false;
 
   function channel(launchId: string) {
@@ -89,7 +91,7 @@ export function createRootRuntime(input: {
   }
 
   /** Resolves after the first pulse so evidence exists before any launch command can run. */
-  async function track(launchId: string): Promise<void> {
+  async function track(launchId: string): Promise<boolean> {
     const write = channel(launchId).writeLaunch;
     let busy = false;
     const beat = async (): Promise<boolean> => {
@@ -107,11 +109,12 @@ export function createRootRuntime(input: {
       untrack(launchId);
       return false;
     };
-    if ((await beat()) && !stopped && targets.has(launchId))
-      timers.set(
-        launchId,
-        setInterval(() => void beat(), input.heartbeatMs),
-      );
+    if (!(await beat()) || stopped || !targets.has(launchId)) return false;
+    timers.set(
+      launchId,
+      setInterval(() => void beat(), input.heartbeatMs),
+    );
+    return true;
   }
 
   async function childEvidence(paneId: string): Promise<ChildEvidence | undefined> {
@@ -168,26 +171,53 @@ export function createRootRuntime(input: {
     resizeBoundary: async () => undefined,
   });
 
+  function revokeLaunch(paneId: string, launchId: string): void {
+    registry.revoke(launchId);
+    untrack(launchId);
+    if (launchByPane.get(paneId) === launchId) launchByPane.delete(paneId);
+    targets.delete(launchId);
+    channels.delete(launchId);
+  }
+
   const runtime: RootRuntime = {
     owner,
     registry,
     guarded,
     async issueLaunch(split, child, launchGeneration) {
-      if (stopped) return;
-      const target = await registry.issue(split, child, launchGeneration);
-      if (!target) return;
-      if (stopped) {
-        registry.revoke(target.launchId);
-        return;
+      const paneId = split.status === "applied" ? split.value.pane?.pane_id : undefined;
+      if (stopped || !paneId) return;
+      const issueToken = Symbol(paneId);
+      let issues = issuingByPane.get(paneId);
+      if (!issues) {
+        issues = new Set();
+        issuingByPane.set(paneId, issues);
       }
-      targets.set(target.launchId, target);
-      launchByPane.set(target.pane.paneId, target.launchId);
-      await track(target.launchId);
-      if (stopped || !targets.has(target.launchId)) {
-        registry.revoke(target.launchId);
-        return;
+      issues.add(issueToken);
+      try {
+        const target = await registry.issue(split, child, launchGeneration);
+        if (!target) return;
+        if (stopped || retiredIssues.has(issueToken)) {
+          registry.revoke(target.launchId);
+          return;
+        }
+        targets.set(target.launchId, target);
+        launchByPane.set(target.pane.paneId, target.launchId);
+        const tracked = await track(target.launchId);
+        if (
+          !tracked ||
+          stopped ||
+          retiredIssues.has(issueToken) ||
+          !targets.has(target.launchId)
+        ) {
+          revokeLaunch(target.pane.paneId, target.launchId);
+          return;
+        }
+        return target;
+      } finally {
+        issues.delete(issueToken);
+        if (issues.size === 0) issuingByPane.delete(paneId);
+        retiredIssues.delete(issueToken);
       }
-      return target;
     },
     async confirmLaunch(launchId) {
       const target = targets.get(launchId);
@@ -196,13 +226,12 @@ export function createRootRuntime(input: {
     },
     childEvidence,
     retire(paneId) {
+      for (const issueToken of issuingByPane.get(paneId) ?? []) {
+        retiredIssues.add(issueToken);
+      }
       const launchId = launchByPane.get(paneId);
       if (!launchId) return;
-      registry.revoke(launchId);
-      untrack(launchId);
-      launchByPane.delete(paneId);
-      targets.delete(launchId);
-      channels.delete(launchId);
+      revokeLaunch(paneId, launchId);
     },
   };
 
@@ -217,6 +246,9 @@ export function createRootRuntime(input: {
       targets.clear();
       launchByPane.clear();
       channels.clear();
+      for (const issues of issuingByPane.values()) {
+        for (const issueToken of issues) retiredIssues.add(issueToken);
+      }
     },
   };
 }

@@ -39,19 +39,19 @@
 - [x] Add regressions for closing a deleted child from retained Root creator/pane evidence, final attach validation after `childEvidence()`, and terminal parent-state changes during ownership resolution.
 - [x] Run `npx vitest run test/native-management.test.ts test/pane-orchestrator.test.ts`; confirm the new regressions fail for the intended missing checks.
 - [x] Implement close authorization using retained Root launch provenance plus current pane identity through the existing Guard; recheck attach deadline/stopped state; synchronously recheck parent state before registration and clear the pending request when terminal.
-- [x] Re-run the focused tests. Commit this task after recording the completed verification.
+- [x] Re-run the focused tests and commit this task.
 
 ### Task 2: Root launch issuance and retirement
 
 **Files:**
 - Modify: `src/root-runtime.ts`
-- Modify: `src/root-launch.ts`
-- Test: `test/tui-plugin.test.ts`
+- Modify: `src/root-launch.ts` if registry semantics need adjustment
+- Test: `test/native-management.test.ts`
 
-- [ ] Add regressions for retirement while `issueLaunch()` is in flight and for failure of the initial evidence pulse.
-- [ ] Run `npx vitest run test/tui-plugin.test.ts`; confirm the new regressions fail for the intended launch races.
-- [ ] Record per-pane retirement through issuance; revoke retired targets and prevent startup authority; make `track()` report initial pulse success and undo launch/local tracking on failure.
-- [ ] Re-run the focused tests and commit this task.
+- [x] Add regressions for retirement while `issueLaunch()` is in flight and for failure of the initial evidence pulse.
+- [x] Run `npx vitest run test/native-management.test.ts`; confirm the new regressions fail for the intended launch races.
+- [x] Record per-pane retirement through issuance; revoke retired targets and prevent startup authority; make `track()` report initial pulse success and undo launch/local tracking on failure.
+- [x] Re-run the focused tests. Commit this task after recording the completed verification.
 
 ### Task 3: Process timeout and TUI poll scheduling
 
