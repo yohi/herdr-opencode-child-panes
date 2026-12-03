@@ -545,7 +545,7 @@ describe("Native TUI child pane management (product entry)", () => {
   });
 
   it("does not resolve a child under a deleted parent while its pane close is pending", async () => {
-    const w = await world({ stallClose: true });
+    const w = await world({ stallClose: true, heartbeatMs: 2_000 });
     await w.startRoot();
     await vi.waitFor(() => expect(w.listeners.size).toBe(1));
     w.created("child", w.rootId);
