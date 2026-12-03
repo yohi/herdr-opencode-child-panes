@@ -67,6 +67,14 @@ async function world(
 
   const stores = new Map<string, object>();
   let statusWriteCount = 0;
+  let nextStatusWriteGate:
+    | {
+        readonly started: Promise<void>;
+        readonly held: Promise<void>;
+        readonly notifyStarted: () => void;
+        readonly release: () => void;
+      }
+    | undefined;
   const storage = {
     store<Value extends object>(key: string, o: { initial: Value }) {
       if (!stores.has(key)) stores.set(key, structuredClone(o.initial));
@@ -74,7 +82,15 @@ async function world(
       return [
         state,
         async (update: (draft: Value) => void) => {
-          if (key.endsWith("-status")) statusWriteCount += 1;
+          if (key.endsWith("-status")) {
+            statusWriteCount += 1;
+            const gate = nextStatusWriteGate;
+            if (gate) {
+              nextStatusWriteGate = undefined;
+              gate.notifyStarted();
+              await gate.held;
+            }
+          }
           update(state);
         },
       ] as const;
@@ -308,6 +324,18 @@ async function world(
     nextPaneReadGate = { started, held, notifyStarted, release };
     return { started, release };
   };
+  const blockNextStatusWrite = () => {
+    let notifyStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    nextStatusWriteGate = { started, held, notifyStarted, release };
+    return { started, release };
+  };
 
   return {
     rootId,
@@ -334,6 +362,7 @@ async function world(
       releaseClose?.();
     },
     blockNextPaneRead,
+    blockNextStatusWrite,
     statusWriteCount: () => statusWriteCount,
     startRoot,
     emit,
@@ -456,7 +485,7 @@ describe("Native TUI child pane management (product entry)", () => {
     w.sessions.delete("child");
     w.emit("session.deleted", { sessionID: "child" });
 
-    await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), { timeout: 3_000 });
+    await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), { timeout: 7_000 });
     expect(w.panes.has("child-pane-1")).toBe(false);
 
     w.created("child-b", w.rootId);
@@ -870,24 +899,79 @@ describe("Guarded adapters", () => {
     w.sessions.delete("child");
     const originalClose = runtime.guarded.executeRollbackClose.bind(runtime.guarded);
     let paneReadGate: ReturnType<typeof w.blockNextPaneRead> | undefined;
+    let statusWriteGate: ReturnType<typeof w.blockNextStatusWrite> | undefined;
+    let notifyFinalValidationStarted!: () => void;
+    const finalValidationStarted = new Promise<void>((resolve) => {
+      notifyFinalValidationStarted = resolve;
+    });
+    let captureFinalRouteReads = false;
+    let finalRouteReadCaptured = false;
+    let notifyFinalRouteRead!: (route: {
+      readonly observedAfter: number | undefined;
+      readonly sessionId: string | undefined;
+    }) => void;
+    let notifyFreshFinalRouteRead!: (route: {
+      readonly observedAfter: number | undefined;
+      readonly sessionId: string | undefined;
+    }) => void;
+    const finalRouteRead = new Promise<{
+      readonly observedAfter: number | undefined;
+      readonly sessionId: string | undefined;
+    }>((resolve) => {
+      notifyFinalRouteRead = resolve;
+    });
+    const freshFinalRouteRead = new Promise<{
+      readonly observedAfter: number | undefined;
+      readonly sessionId: string | undefined;
+    }>((resolve) => {
+      notifyFreshFinalRouteRead = resolve;
+    });
+    const originalRouteSessionId = runtime.childRouteSessionId.bind(runtime);
+    vi.spyOn(runtime, "childRouteSessionId").mockImplementation(async (paneId, observedAfter) => {
+      const sessionId = await originalRouteSessionId(paneId, observedAfter);
+      if (captureFinalRouteReads && observedAfter !== undefined) {
+        const route = { observedAfter, sessionId };
+        if (!finalRouteReadCaptured) {
+          finalRouteReadCaptured = true;
+          notifyFinalRouteRead(route);
+        }
+        if (sessionId === "child-b") notifyFreshFinalRouteRead(route);
+      }
+      return sessionId;
+    });
     vi.spyOn(runtime.guarded, "executeRollbackClose").mockImplementationOnce((...args) => {
       paneReadGate = w.blockNextPaneRead();
-      return originalClose(...args);
+      statusWriteGate = w.blockNextStatusWrite();
+      return originalClose(args[0], args[1], async () => {
+        notifyFinalValidationStarted();
+        return args[2] ? args[2]() : true;
+      });
     });
 
     const closing = closeDeletedPane(pane, "child");
     try {
       await vi.waitFor(() => expect(paneReadGate).toBeDefined(), { timeout: 4_000 });
       if (!paneReadGate) throw new Error("Guard pane read gate unavailable");
+      if (!statusWriteGate) throw new Error("Status write gate unavailable");
       await paneReadGate.started;
-      const previousStatusWrites = w.statusWriteCount();
+      const routeChangedAt = Date.now();
       childView.setRoute({ type: "session", sessionID: "child-b" });
-      await vi.waitFor(() => expect(w.statusWriteCount()).toBeGreaterThan(previousStatusWrites), {
-        interval: 10,
-        timeout: 4_000,
-      });
-      paneReadGate.release();
+      await statusWriteGate.started;
+      expect(await originalRouteSessionId(pane)).toBe("child");
 
+      captureFinalRouteReads = true;
+      paneReadGate.release();
+      await finalValidationStarted;
+      const finalRoute = await finalRouteRead;
+      expect(finalRoute.observedAfter).toBeDefined();
+      expect(finalRoute.observedAfter).toBeGreaterThan(routeChangedAt);
+      expect(finalRoute.sessionId).toBeUndefined();
+
+      statusWriteGate.release();
+      const freshRoute = await freshFinalRouteRead;
+
+      expect(freshRoute.observedAfter).toBe(finalRoute.observedAfter);
+      expect(freshRoute.sessionId).toBe("child-b");
       expect(await closing).toBe(false);
       expect(w.panes.has(pane)).toBe(true);
       expect(w.mutations("pane close")).toHaveLength(0);
@@ -908,7 +992,70 @@ describe("Guarded adapters", () => {
       expect(registry.paneCapacityCount()).toBe(0);
     } finally {
       paneReadGate?.release();
+      statusWriteGate?.release();
+      await closing.catch(() => false);
     }
+  }, 25_000);
+
+  it("retains a deleted pane when its final route read resolves after the timeout", async () => {
+    const { w, registry, runtime, herdrClient, attachLauncher, closeDeletedPane } = await adapters({
+      heartbeatMs: 20,
+      maxPanes: 1,
+    });
+    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
+    expect(
+      await attachLauncher.attach({
+        paneId: pane,
+        sessionId: "child",
+        serverUrl: new URL("http://127.0.0.1:3000/"),
+        directory: "/work",
+      }),
+    ).toBe(true);
+
+    w.sessions.delete("child");
+    const originalClose = runtime.guarded.executeRollbackClose.bind(runtime.guarded);
+    const originalRouteSessionId = runtime.childRouteSessionId.bind(runtime);
+    let finalValidationStarted = false;
+    let notifyLateRouteReadStarted!: () => void;
+    const lateRouteReadStarted = new Promise<void>((resolve) => {
+      notifyLateRouteReadStarted = resolve;
+    });
+    let notifyLateRouteReadResolved!: () => void;
+    const lateRouteReadResolved = new Promise<void>((resolve) => {
+      notifyLateRouteReadResolved = resolve;
+    });
+    vi.spyOn(runtime.guarded, "executeRollbackClose").mockImplementationOnce(
+      (input, split, beforeDispatch) =>
+        originalClose(input, split, async () => {
+          finalValidationStarted = true;
+          return beforeDispatch ? beforeDispatch() : true;
+        }),
+    );
+    vi.spyOn(runtime, "childRouteSessionId").mockImplementation(async (paneId, observedAfter) => {
+      if (finalValidationStarted && observedAfter !== undefined) {
+        notifyLateRouteReadStarted();
+        return new Promise<string>((resolve) => {
+          setTimeout(() => {
+            notifyLateRouteReadResolved();
+            resolve("child");
+          }, 5_100);
+        });
+      }
+      return originalRouteSessionId(paneId, observedAfter);
+    });
+
+    const closing = closeDeletedPane(pane, "child");
+    await lateRouteReadStarted;
+    expect(finalValidationStarted).toBe(true);
+    expect(await closing).toBe(false);
+    await lateRouteReadResolved;
+    expect(w.panes.has(pane)).toBe(true);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    expect(registry.paneCapacityCount()).toBe(1);
+    expect(registry.reservePaneCapacity("child-b", 1)).toBe(false);
   }, 15_000);
 
   it("does not leave launch authority after the first Root evidence pulse fails", async () => {

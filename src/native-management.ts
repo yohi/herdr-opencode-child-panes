@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import type { Plugin } from "@opencode/plugin/tui";
 import type { AttachLauncher } from "./attach-launcher.js";
 import type { AuthObservation, AuthRequest } from "./auth-profile.js";
@@ -234,7 +235,10 @@ export function createGuardedAdapters(input: {
       attached.split,
       async () => {
         if (!(await runtime.owner.validate(generation))) return false;
-        return (await runtime.childRouteSessionId(paneId)) === sessionId;
+        const observedAfter = Date.now();
+        const routeSessionId = await waitForChildRouteSessionId(paneId, observedAfter);
+        if (routeSessionId !== sessionId) return false;
+        return runtime.owner.validate(generation);
       },
     );
     if (result.status !== "applied") return false;
@@ -250,13 +254,27 @@ export function createGuardedAdapters(input: {
     paneId: string,
     observedAfter: number,
   ): Promise<string | undefined> {
-    const deadline = observedAfter + OPEN_CODE_READ_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      const routeSessionId = await runtime.childRouteSessionId(paneId, observedAfter);
+    const deadline = performance.now() + OPEN_CODE_READ_TIMEOUT_MS;
+    while (true) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return undefined;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let routeSessionId: string | undefined;
+      try {
+        routeSessionId = await Promise.race([
+          runtime.childRouteSessionId(paneId, observedAfter),
+          new Promise<undefined>((resolve) => {
+            timeout = setTimeout(() => resolve(undefined), remaining);
+          }),
+        ]);
+      } finally {
+        if (timeout !== undefined) clearTimeout(timeout);
+      }
+      if (performance.now() >= deadline) return undefined;
       if (routeSessionId !== undefined) return routeSessionId;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      await sleep(Math.min(50, remaining));
+      const remainingAfterRead = deadline - performance.now();
+      if (remainingAfterRead <= 0) break;
+      await sleep(Math.min(50, remainingAfterRead));
     }
     return undefined;
   }

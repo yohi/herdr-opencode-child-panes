@@ -15,6 +15,7 @@
 - Preserve the existing rollback split proof, owner-generation validation, pane identity checks, and mutation classification.
 - Never close or release capacity when the route is unknown or differs from the deleted session.
 - Keep route status non-authoritative for normal child evidence; it is only a deletion-close veto.
+- A route pulse from before the Guard's final asynchronous pane validation cannot authorize close, even if it has not expired.
 - Acknowledge that route observation and Herdr close are not atomic; place the last check at the dispatch boundary.
 - Do not modify or stage the four pre-existing untracked design/plan files.
 
@@ -22,7 +23,8 @@
 
 - Child status heartbeat fails before Root confirms deletion: route-only updates must continue and allow a later verified close.
 - Route changes while Guard pane checks are pending: the final validator must reject before any close mutation.
-- Missing, expired, or failed route status: cleanup must fail closed and retain capacity.
+- The child moves after its last route pulse: the final validator must wait for a newer pulse, then reject if it reports another session.
+- Missing, expired, failed, or late-returning route status: cleanup must fail closed and retain capacity.
 - Existing startup rollback and normal idle close: remain unaffected by the optional rollback validator.
 - Child TUI disposal during an in-flight status pulse: disposal must still stop the timer and await the pulse.
 
@@ -95,8 +97,39 @@ Pass a callback from `closeDeletedPane` that checks owner validity, then reads t
 Run: `npm run test -- test/native-management.test.ts test/guarded-herdr-target.test.ts`
 Expected: PASS, including normal deletion cleanup, failed-attach rollback, and the route-change race test. Re-run after subsequent verification.
 
-### Task 3: Verify and push
+### Task 3: Require a route pulse after Guard validation
+
+**Files:**
+- Modify: `src/native-management.ts:232-261`
+- Test: `test/native-management.test.ts`
+
+**Interfaces:**
+- Consumes: `RootRuntime.childRouteSessionId(paneId, observedAfter?)` and the existing bounded `waitForChildRouteSessionId`.
+- Produces: the rollback validator first validates the owner, captures a cutoff only after Guard pane checks have completed, then waits up to `OPEN_CODE_READ_TIMEOUT_MS` for a route pulse newer than that cutoff. Unknown, expired, timed-out, or mismatched status returns `false`; matching status is accepted only if the owner still validates.
+
+- [x] **Step 1: Add regressions for stale, missing, and late post-validation pulses**
+
+Strengthen `does not close a deleted pane when its route changes during Guard validation`: block the actual Guard pane lookup and the next status write, switch the child's route while both are pending, then release the pane lookup before the status write. Assert the final route read requires a cutoff newer than the Guard validation, and that a fresh route pulse reporting `child-b` rejects close while retaining the pane and capacity.
+
+Add `retains a deleted pane when its final route read resolves after the timeout`: allow the initial post-deletion route check, then hold the final route read past the deadline and return the matching session. Assert the late matching result cannot authorize close and capacity remains reserved.
+
+- [x] **Step 2: Run the regressions and verify they fail**
+
+Run: `npm run test -- test/native-management.test.ts -t "deleted pane.*Guard validation|final route read resolves after the timeout"`
+Expected: FAIL because the route-change case can close using a still-unexpired pre-move pulse, and a final read that resolves with a matching session after the deadline is currently accepted.
+
+- [x] **Step 3: Require a post-validation route pulse**
+
+In `closeDeletedPane`, make the final rollback validator call `waitForChildRouteSessionId(paneId, observedAfter)` with a cutoff captured after the Guard's asynchronous pane checks. Recheck owner validity after the fresh route read. Bound both polling and each in-flight route read by the existing five-second timeout; a matching result that resolves after the deadline must fail closed.
+
+- [x] **Step 4: Run the focused regressions**
+
+Run: `npm run test -- test/native-management.test.ts test/guarded-herdr-target.test.ts`
+Expected: PASS, including normal deleted-pane close, no close on route mismatch or timeout, pane capacity retained, and retry behavior unchanged.
+
+### Task 4: Verify and push
 
 - [x] Run `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`, and `git diff --check`.
-- [ ] Stage only the implementation/test files and this plan/spec; leave the four pre-existing untracked documents unstaged.
-- [ ] Commit with a Japanese Conventional Commit message and push `feature/opencode-v2.3.2-credential-transport`.
+- [x] Run full lint, typecheck, test, build, and `git diff --check` gates.
+- [x] Stage only the implementation, test, and updated plan/spec files; leave the four pre-existing untracked documents unstaged.
+- [x] Commit with a Japanese Conventional Commit message and push `feature/opencode-v2.3.2-credential-transport`.
