@@ -67,6 +67,7 @@ interface Fixture {
   readonly splitPane: Mock<HerdrClient["splitPane"]>;
   readonly resizePane: Mock<HerdrClient["resizePane"]>;
   readonly closePane: Mock<HerdrClient["closePane"]>;
+  readonly rollbackPane: Mock<(paneId: string) => Promise<boolean>>;
   readonly attach: Mock<AttachLauncher["attach"]>;
   readonly isOwnedChild: Mock<ChildOwnershipResolver["isOwnedChild"]>;
   readonly debug: Mock<Logger["debug"]>;
@@ -105,6 +106,7 @@ function createFixture(
     runInPane: vi.fn<HerdrClient["runInPane"]>().mockResolvedValue(true),
     closePane: vi.fn<HerdrClient["closePane"]>().mockResolvedValue(true),
   };
+  const rollbackPane = vi.fn<(paneId: string) => Promise<boolean>>().mockResolvedValue(true);
   const ownershipResolver: ChildOwnershipResolver = {
     isOwnedChild: vi.fn<ChildOwnershipResolver["isOwnedChild"]>().mockResolvedValue(true),
     isTrackedDescendant: vi
@@ -121,7 +123,9 @@ function createFixture(
     warn: vi.fn(),
     error: vi.fn(),
   };
-  const orchestratorOptions: CreatePaneOrchestratorOptions = {
+  const orchestratorOptions: CreatePaneOrchestratorOptions & {
+    readonly rollbackPane: (paneId: string) => Promise<boolean>;
+  } = {
     paneId: CALLER_PANE_ID,
     serverUrl: SERVER_URL,
     directory: DIRECTORY,
@@ -131,6 +135,7 @@ function createFixture(
     registry,
     attachLauncher,
     logger,
+    rollbackPane,
   };
   return {
     orchestrator: createPaneOrchestrator(orchestratorOptions),
@@ -139,6 +144,7 @@ function createFixture(
     splitPane: herdrClient.splitPane as Mock<HerdrClient["splitPane"]>,
     resizePane: herdrClient.resizePane as Mock<HerdrClient["resizePane"]>,
     closePane: herdrClient.closePane as Mock<HerdrClient["closePane"]>,
+    rollbackPane,
     attach: attachLauncher.attach as Mock<AttachLauncher["attach"]>,
     isOwnedChild: ownershipResolver.isOwnedChild as Mock<ChildOwnershipResolver["isOwnedChild"]>,
     debug: logger.debug as Mock<Logger["debug"]>,
@@ -245,7 +251,7 @@ describe("createPaneOrchestrator", () => {
           markAttachStarted();
         }),
     );
-    fixture.closePane.mockImplementationOnce(
+    fixture.rollbackPane.mockImplementationOnce(
       () =>
         new Promise<boolean>((resolve) => {
           releaseRollback = resolve;
@@ -266,7 +272,7 @@ describe("createPaneOrchestrator", () => {
 
     releaseAttach(false);
     await rollbackStarted;
-    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
     expect(disposed).toBe(false);
 
     releaseRollback(true);
@@ -606,17 +612,50 @@ describe("createPaneOrchestrator", () => {
     });
   });
 
-  it("closes only the new pane when the attach fails", async () => {
+  it("uses rollback close only for the new pane when attach fails", async () => {
     const fixture = createFixture();
     fixture.attach.mockResolvedValue(false);
     await attachChild(fixture);
 
-    expect(fixture.closePane).toHaveBeenCalledTimes(1);
-    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.rollbackPane).toHaveBeenCalledTimes(1);
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.closePane).not.toHaveBeenCalled();
     expect(fixture.registry.get(CHILD_ID)).toMatchObject({
       state: "failed",
       failureReason: "attach_failed",
     });
+  });
+
+  it("uses rollback close when deletion arrives while split is in flight", async () => {
+    const fixture = createFixture();
+    let resolveSplit: ((paneId: string | null) => void) | undefined;
+    fixture.splitPane.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSplit = resolve;
+        }),
+    );
+    await registerOwnedChild(fixture);
+
+    const spawning = fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await vi.waitFor(() => expect(fixture.splitPane).toHaveBeenCalledTimes(1));
+    const deleting = fixture.orchestrator.handleEvent(deletedEvent(CHILD_ID));
+    resolveSplit?.(NEW_PANE_ID);
+    await Promise.all([spawning, deleting]);
+
+    expect(fixture.attach).not.toHaveBeenCalled();
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.closePane).not.toHaveBeenCalled();
+  });
+
+  it("keeps ordinary close for a child deleted after attach succeeds", async () => {
+    const fixture = createFixture();
+    await attachChild(fixture);
+
+    await fixture.orchestrator.handleEvent(deletedEvent(CHILD_ID));
+
+    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.rollbackPane).not.toHaveBeenCalled();
   });
 
   it("splits on each status value that indicates active work", async () => {
@@ -682,7 +721,7 @@ describe("createPaneOrchestrator", () => {
     expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
   });
 
-  it("closes a pane created after the session is deleted while spawning", async () => {
+  it("rolls back a pane created after the session is deleted while spawning", async () => {
     const fixture = createFixture();
     await registerOwnedChild(fixture);
 
@@ -706,7 +745,7 @@ describe("createPaneOrchestrator", () => {
     releaseSplit?.(NEW_PANE_ID);
     await spawning;
 
-    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
     expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
   });
 
@@ -1261,10 +1300,10 @@ describe("createPaneOrchestrator", () => {
       expect(fixture.registry.get("ses_childB")?.state).toBe("attached");
     });
 
-    it("keeps capacity occupied when attach fails and the spawned pane cannot be closed", async () => {
+    it("keeps capacity occupied when attach fails and rollback cannot close the spawned pane", async () => {
       const fixture = createFixture({ maxPanes: 1 });
       fixture.attach.mockResolvedValueOnce(false);
-      fixture.closePane.mockResolvedValueOnce(false);
+      fixture.rollbackPane.mockResolvedValueOnce(false);
 
       await attachChildById(fixture, "ses_orphaned");
       expect(fixture.registry.get("ses_orphaned")?.state).toBe("failed");
@@ -1961,7 +2000,7 @@ describe("createPaneOrchestrator", () => {
       });
     });
 
-    it("closes a newly split pane when deletion arrives during a reopen spawn", async () => {
+    it("rolls back a newly split pane when deletion arrives during a reopen spawn", async () => {
       const fixture = createFixture();
       stageReopenableWithoutPaneLocal(fixture);
 
@@ -1983,7 +2022,7 @@ describe("createPaneOrchestrator", () => {
       releaseReopenSplit?.("pane-reopen");
       await Promise.all([reopening, deletion]);
 
-      expect(fixture.closePane).toHaveBeenCalledWith("pane-reopen");
+      expect(fixture.rollbackPane).toHaveBeenCalledWith("pane-reopen");
       expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
     });
 

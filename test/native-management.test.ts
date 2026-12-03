@@ -400,7 +400,7 @@ describe("Native TUI child pane management (product entry)", () => {
     expect(w.mutations("pane close")).toHaveLength(0);
   });
 
-  it("treats a missing completion as a failed attach and leaves the new pane isolated", async () => {
+  it("treats a missing completion as a failed attach and rolls back the new pane", async () => {
     const w = await world({ onRun: "none" });
     await w.startRoot({ completionTimeoutMs: 300 });
     await vi.waitFor(() => expect(w.listeners.size).toBe(1));
@@ -408,13 +408,14 @@ describe("Native TUI child pane management (product entry)", () => {
     w.active("child");
     await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
     await settle(600);
-    // No evidence of ownership: the pane is neither closed nor re-split nor re-run.
-    expect(w.mutations("pane close")).toHaveLength(0);
+    // A failed launch is retired, then only its Root-verified split is used for rollback.
+    await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1));
+    expect(w.mutations("pane close")[0].args).toContain("child-pane-1");
+    expect(w.panes.has("child-pane-1")).toBe(false);
     w.active("child");
     await settle(150);
     expect(w.mutations("pane split")).toHaveLength(1);
     expect(w.mutations("pane run")).toHaveLength(1);
-    expect(w.panes.has("child-pane-1")).toBe(true);
   });
 
   it("does not resurrect a deleted session", async () => {
@@ -540,6 +541,25 @@ describe("Guarded adapters", () => {
     return result;
   }
 
+  it("rejects non-close mutations through the rollback guard", async () => {
+    const { w, runtime } = await adapters();
+    const split = await verifiedSplit(runtime);
+
+    const result = await runtime.guarded.executeRollbackClose(
+      {
+        kind: "run",
+        paneId: "child-pane-1",
+        generation: runtime.owner.generation,
+        command: "echo unauthorized",
+      } as never,
+      split,
+    );
+
+    expect(result.status).toBe("rejected");
+    expect(w.mutations("pane run")).toHaveLength(0);
+    expect(w.mutations("pane close")).toHaveLength(0);
+  });
+
   it("never sends credentials or commands through Herdr and never runs a bare command", async () => {
     const { w, registry, herdrClient } = await adapters();
     expect(registry.reservePaneCapacity("child", 2)).toBe(true);
@@ -554,9 +574,13 @@ describe("Guarded adapters", () => {
   });
 
   it("confirms an attach only after the Root accepts the child's completion", async () => {
-    const { w, registry, runtime, herdrClient, attachLauncher } = await adapters({
+    const adapterSet = await adapters({
       heartbeatMs: 2_000,
     });
+    const { w, registry, runtime, herdrClient, attachLauncher } = adapterSet;
+    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
+    expect(typeof rollbackPane).toBe("function");
+    if (typeof rollbackPane !== "function") return;
     expect(registry.reservePaneCapacity("child", 2)).toBe(true);
     const pane = await herdrClient.splitPane(right);
     expect(pane).toBe("child-pane-1");
@@ -569,6 +593,8 @@ describe("Guarded adapters", () => {
       directory: "/work",
     });
     expect(attached).toBe(true);
+    expect(await runtime.childEvidence("child-pane-1")).toBeDefined();
+    expect(await rollbackPane("child-pane-1")).toBe(false);
     expect(await runtime.childEvidence("child-pane-1")).toBeDefined();
     expect(registry.paneCapacityCount()).toBe(1);
     expect(registry.reservePaneCapacity("child-b", 1)).toBe(false);
@@ -738,11 +764,16 @@ describe("Guarded adapters", () => {
     expect(await attaching).toBe(false);
   });
 
-  it("fails an attach without a completion, refuses to close the unconfirmed pane, and counts it as occupied", async () => {
-    const { w, registry, herdrClient, attachLauncher } = await adapters({
+  it("rolls back a failed attach only through its retained split proof", async () => {
+    const adapterSet = await adapters({
       onRun: "none",
       maxPanes: 1,
     });
+    const { w, registry, runtime, herdrClient, attachLauncher } = adapterSet;
+    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
+    expect(typeof rollbackPane).toBe("function");
+    if (typeof rollbackPane !== "function") return;
+    const issueLaunch = vi.spyOn(runtime, "issueLaunch");
     expect(registry.reservePaneCapacity("child", 1)).toBe(true);
     const pane = await herdrClient.splitPane(right);
     expect(pane).toBe("child-pane-1");
@@ -755,11 +786,59 @@ describe("Guarded adapters", () => {
       directory: "/work",
     });
     expect(attached).toBe(false);
+    const target = await issueLaunch.mock.results[0]?.value;
+    expect(target).toBeDefined();
+    if (!target) return;
+    expect(await runtime.registry.launchEvidence(target.launchId)).toBeUndefined();
+    expect(await runtime.registry.startupAuthority(target.launchId)).toBeUndefined();
+    expect(await runtime.childEvidence("child-pane-1")).toBeUndefined();
     expect(await herdrClient.closePane("child-pane-1")).toBe(false);
     expect(w.mutations("pane close")).toHaveLength(0);
-    // The isolated pane still occupies capacity, so failures cannot pile up panes.
-    expect(await herdrClient.splitPane(right)).toBeNull();
+    expect(await rollbackPane("child-pane-1")).toBe(true);
     expect(w.mutations("pane split")).toHaveLength(1);
+    expect(w.mutations("pane close").map((call) => call.args[2])).toEqual(["child-pane-1"]);
+    expect(w.panes.has("child-pane-1")).toBe(false);
+    expect(await rollbackPane("child-pane-1")).toBe(false);
+    expect(w.mutations("pane close")).toHaveLength(1);
+  });
+
+  it("rejects rollback for another pane or changed live pane identity", async () => {
+    const adapterSet = await adapters();
+    const { w, registry, herdrClient } = adapterSet;
+    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
+    expect(typeof rollbackPane).toBe("function");
+    if (typeof rollbackPane !== "function") return;
+    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    if (!pane) return;
+
+    expect(await rollbackPane("somebody-elses-pane")).toBe(false);
+    const current = w.panes.get(pane);
+    if (!current) throw new Error("split pane identity unavailable");
+    w.panes.set(pane, { ...current, tab_id: "changed-tab" });
+
+    expect(await rollbackPane(pane)).toBe(false);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    expect(w.panes.has(pane)).toBe(true);
+  });
+
+  it("clears an unused rollback proof when Native management is forgotten", async () => {
+    const adapterSet = await adapters();
+    const { w, registry, herdrClient } = adapterSet;
+    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
+    expect(typeof rollbackPane).toBe("function");
+    if (typeof rollbackPane !== "function") return;
+    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    if (!pane) return;
+
+    adapterSet.forget();
+
+    expect(await rollbackPane(pane)).toBe(false);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    expect(w.panes.has(pane)).toBe(true);
   });
 
   it("refuses an attach for a pane this Root did not split", async () => {

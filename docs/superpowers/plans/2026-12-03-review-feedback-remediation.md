@@ -4,11 +4,11 @@
 
 **Goal:** Resolve the verified review findings without changing the rejected shutdown finding or enabling an unapproved profile.
 
-**Architecture:** Keep all Herdr mutations behind the existing guarded client. Use Root-issued launch records and pane identity for post-deletion close authorization, make launch admission/retirement outcomes explicit, drain admitted orchestration work before Root shutdown, and prevent timeout/poll scheduling from waiting on inherited pipes or accumulating ticks. Update only the affected compatibility tests and user-facing status documentation.
+**Architecture:** Keep all Herdr mutations behind the existing guarded client. Use Root-issued launch records and pane identity for post-deletion close authorization, retain a separate split-derived capability for rollback before launch confirmation, make launch admission/retirement outcomes explicit, drain admitted orchestration work before Root shutdown, and prevent timeout/poll scheduling from waiting on inherited pipes or accumulating ticks. Update only the affected compatibility tests and user-facing status documentation.
 
 **Tech Stack:** TypeScript ESM, Vitest, Node.js child processes, Markdown.
 
-**Spec:** Original review findings in the 2026-12-03 user request, as technically evaluated in the preceding turn, plus the approved drain design in `docs/superpowers/specs/2026-12-03-orchestrator-dispose-drain-design.md`.
+**Spec:** Original review findings in the 2026-12-03 user request, as technically evaluated in the preceding turn, plus the approved drain design in `docs/superpowers/specs/2026-12-03-orchestrator-dispose-drain-design.md` and the approved rollback design in `docs/superpowers/specs/2026-12-03-unconfirmed-pane-rollback-design.md`.
 
 ## Global Constraints
 
@@ -27,6 +27,7 @@
 - Timeout descendants: return at timeout even when descendants hold inherited output pipes.
 - Slow TUI polling: skip overlapping ticks while cleanup still awaits active work.
 - Orchestrator disposal during an in-flight attach: wait for its rollback to finish before Root shutdown.
+- Unconfirmed pane rollback: authorize cleanup only from this Root's exact verified split result, while ordinary close remains dependent on confirmed launch evidence.
 
 ---
 
@@ -130,7 +131,41 @@ git add src/async-queue.ts src/pane-orchestrator.ts test/async-queue.test.ts tes
 git commit -m "fix: drain pane orchestration before root shutdown"
 ```
 
+### Task 7: Roll back panes before launch confirmation
+
+**Files:**
+- Modify: `src/guarded-herdr-client.ts`
+- Modify: `src/native-management.ts`
+- Modify: `src/pane-orchestrator.ts`
+- Test: `test/native-management.test.ts`
+- Test: `test/pane-orchestrator.test.ts`
+- Design: `docs/superpowers/specs/2026-12-03-unconfirmed-pane-rollback-design.md`
+
+**Interfaces:**
+- Consumes: `runtime.guarded.executeAttachSplit()`'s owner-verified `MutationResult<TypedMutationEvidence>` and the existing `RootRuntime.retire(paneId)` lifecycle.
+- Produces: `Guarded.executeRollbackClose(input: { kind: "close"; paneId: string; generation: string }, split: MutationResult<TypedMutationEvidence>): Promise<MutationResult<TypedMutationEvidence>>`, which accepts only the exact verified split for that pane; `CreatePaneOrchestratorOptions.rollbackPane?: (paneId: string) => Promise<boolean>`, supplied by Native management for unconfirmed-spawn cleanup.
+
+- [x] **Step 1: Write the failing regressions.** Update the guarded-adapter attach-failure test to assert ordinary `closePane()` remains denied, the launch/startup evidence is retired, and the retained exact split can be rolled back once. Add cases that refuse a different pane ID, a changed pane identity, and a stale grant after `adapters.forget()`. Verify successful attach clears its rollback grant. Add orchestrator coverage that uses rollback for attach failure and deletion before attach confirmation, but keeps ordinary close for deletion after successful attach.
+- [x] **Step 2: Run the focused tests and verify the intended failures.**
+
+```bash
+npx vitest run test/native-management.test.ts test/pane-orchestrator.test.ts
+```
+
+Expected: the new regression cannot complete a verified rollback because the dedicated guarded operation and orchestrator callback are not wired; ordinary close remains denied for the unconfirmed split.
+
+- [x] **Step 3: Add `executeRollbackClose()` to the target-guarded client.** Require a same-owner verified split result whose pane ID matches the close request. Reuse the existing owner, live pane identity, Recovery Marker, mutation classification, and post-close absence checks; do not let ordinary `execute({ kind: "close" })` use split-only evidence.
+- [x] **Step 4: Preserve the split proof in Native management.** Keep each applied split result until attach succeeds, rollback close is verified, or `adapters.forget()` runs. Expose a rollback callback that retires launch/startup authority before attempting the dedicated guarded close, and consumes the split proof only after verified close.
+- [x] **Step 5: Route only unconfirmed cleanup through rollback.** Add the optional orchestrator callback for compatibility with non-Native clients. Use it after attach failure and deletion before attach confirmation; use ordinary `closePane()` after attach succeeds. Native management must always supply the guarded rollback callback.
+- [x] **Step 6: Re-run focused tests.** Run the command from Step 2; all rollback, identity, lifecycle, and existing close tests must pass.
+- [x] **Step 7: Commit this task.**
+
+```bash
+git add src/guarded-herdr-client.ts src/native-management.ts src/pane-orchestrator.ts test/native-management.test.ts test/pane-orchestrator.test.ts docs/superpowers/specs/2026-12-03-unconfirmed-pane-rollback-design.md docs/superpowers/plans/2026-12-03-review-feedback-remediation.md
+git commit -m "fix: 未確認ペインのロールバックを許可"
+```
+
 ### Final verification
 
 - [ ] Run `npm run lint`, `npm run typecheck`, `npm run test`, and `npm run build`.
-- [ ] Review the complete diff, verify the rejected shutdown finding and Recovery Marker policy remain unchanged, then push the resulting commits to the current branch.
+- [ ] Review the complete diff, verify the rejected shutdown finding and Recovery Marker policy remain unchanged, request a fresh whole-branch review, then push the resulting commits to the current branch.

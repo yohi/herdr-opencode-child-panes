@@ -100,6 +100,8 @@ export interface CreatePaneOrchestratorOptions {
   readonly config: HerdrChildPanesConfig;
   /** Adapter for invoking Herdr CLI commands. */
   readonly herdrClient: HerdrClient;
+  /** Guarded cleanup for a Root-created pane whose launch is not yet confirmed. */
+  readonly rollbackPane?: (paneId: string) => Promise<boolean>;
   /** Decides whether a created session belongs to this pane. */
   readonly ownershipResolver: ChildOwnershipResolver;
   /** Registry tracking child session lifecycle state. */
@@ -134,6 +136,8 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   const directory = options.directory;
   const config = options.config;
   const herdrClient = options.herdrClient;
+  const rollbackPane =
+    options.rollbackPane ?? ((childPaneId: string) => herdrClient.closePane(childPaneId));
   const ownershipResolver = options.ownershipResolver;
   const registry = options.registry;
   const attachLauncher = options.attachLauncher;
@@ -226,10 +230,16 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     return true;
   }
 
-  async function closeSpawnedPane(sessionId: string, childPaneId: string): Promise<void> {
+  async function closeSpawnedPane(
+    sessionId: string,
+    childPaneId: string,
+    rollback = false,
+  ): Promise<void> {
     idleDuringSpawn.delete(sessionId);
     registry.setPaneId(sessionId, childPaneId);
-    const closed = await herdrClient.closePane(childPaneId);
+    const closed = await (rollback
+      ? rollbackPane(childPaneId)
+      : herdrClient.closePane(childPaneId));
     if (closed) {
       // Deletion closes are terminal; no handoff is possible.
       finalizeSuccessfulClose(sessionId, childPaneId);
@@ -269,7 +279,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     // Deletion can arrive while splitPane is in flight. The new pane is the
     // only resource created by this operation, so close it without attaching.
     if (registry.get(sessionId)?.state === "closing") {
-      await closeSpawnedPane(sessionId, newPaneId);
+      await closeSpawnedPane(sessionId, newPaneId, true);
       return;
     }
 
@@ -282,7 +292,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     if (!attached) {
       // Only the freshly created pane may be rolled back; the child session
       // itself is never touched.
-      if (await herdrClient.closePane(newPaneId)) {
+      if (await rollbackPane(newPaneId)) {
         registry.releasePaneCapacity(newPaneId);
       }
       fail(sessionId, "attach_failed");

@@ -178,12 +178,27 @@ export function createGuardedAdapters(input: {
     },
   };
 
+  async function rollbackPane(paneId: string): Promise<boolean> {
+    const split = splits.get(paneId);
+    if (!split) return false;
+    // Startup authority is revoked before rollback; the exact split proof stays
+    // local until the Guard verifies that this pane was closed.
+    runtime.retire(paneId);
+    const result = await runtime.guarded.executeRollbackClose(
+      { kind: "close", paneId, generation },
+      split,
+    );
+    if (result.status !== "applied") return false;
+    splits.delete(paneId);
+    input.registry.releasePaneCapacity(paneId);
+    return true;
+  }
+
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
   const attachLauncher: AttachLauncher = {
     async attach({ paneId, sessionId }) {
       const split = splits.get(paneId);
-      splits.delete(paneId);
       if (!split) return false;
       const fail = (): false => {
         // Revoke the launch so a late child cannot complete; the pane is left as is.
@@ -226,7 +241,10 @@ export function createGuardedAdapters(input: {
           if (Date.now() >= deadline || input.isStopped()) break;
           if (confirmed) {
             const evidence = await runtime.childEvidence(target.pane.paneId);
-            if (evidence && Date.now() < deadline && !input.isStopped()) return true;
+            if (evidence && Date.now() < deadline && !input.isStopped()) {
+              splits.delete(paneId);
+              return true;
+            }
           }
           if (!(await runtime.owner.validate())) break;
           await sleep(input.completionPollMs);
@@ -238,7 +256,7 @@ export function createGuardedAdapters(input: {
     },
   };
 
-  return { herdrClient, attachLauncher, forget: () => splits.clear() };
+  return { herdrClient, attachLauncher, rollbackPane, forget: () => splits.clear() };
 }
 
 /**
@@ -303,6 +321,7 @@ export function createNativeManagement(
       registry,
       attachLauncher: adapters.attachLauncher,
       logger: silentLogger,
+      rollbackPane: adapters.rollbackPane,
     });
 
     const unsubscribe = options.ctx.data.listen(({ details }) => {
