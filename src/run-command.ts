@@ -18,6 +18,7 @@ export function runCommand(
     let stderr = "";
     let killed = false;
     let settled = false;
+    let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     const finish = (action: () => void) => {
       if (settled) return;
       settled = true;
@@ -44,6 +45,18 @@ export function runCommand(
       // this command's result pending after the direct child has timed out.
       child.stdout.destroy();
       child.stderr.destroy();
+      const { code, signal } = exit ?? { code: null, signal: null };
+      finish(() =>
+        reject(
+          Object.assign(new Error("command failed"), {
+            code: code ?? undefined,
+            signal: signal ?? null,
+            killed,
+            stdout,
+            stderr,
+          }),
+        ),
+      );
     }, timeoutMs);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -59,7 +72,6 @@ export function runCommand(
       finish(() => reject(Object.assign(error, { stdout, stderr, killed }))),
     );
     // Settle only once the process has exited and both streams are drained, so no output is lost.
-    let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     let outDrained = false;
     let errDrained = false;
     const settle = () => {
