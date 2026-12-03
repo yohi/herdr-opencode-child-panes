@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import type { AttachLauncher } from "./attach-launcher.js";
 import type { AuthObservation, AuthRequest } from "./auth-profile.js";
 import { createChildSessionRegistry } from "./child-session-registry.js";
-import type { ChildSessionRegistry } from "./child-session.js";
+import { type ChildSessionRegistry, isTerminalChildParent } from "./child-session.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import type { Logger } from "./logger.js";
 import type { MutationResult } from "./mutation-result.js";
@@ -63,16 +63,15 @@ function createObservedOwnership(input: {
     async isOwnedChild({ sessionId, parentId }) {
       try {
         if (sessionId === parentId) return false;
+        if (isTerminalChildParent(input.registry.get(parentId))) return false;
         const signal = AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS);
-        // A parent that already ended its lifecycle cannot adopt new children.
-        const tracked = input.registry.get(parentId)?.state;
-        if (tracked === "ignored" || tracked === "failed" || tracked === "closed") return false;
         let current = sessionId;
         const seen = new Set<string>();
         for (let depth = 0; depth < MAX_ANCESTRY_DEPTH; depth++) {
           if (seen.has(current)) return false;
           seen.add(current);
           const session = await input.client.session.get({ sessionID: current }, { signal });
+          if (isTerminalChildParent(input.registry.get(parentId))) return false;
           if (session.id !== current || !sameLocation(session.location, input.location))
             return false;
           const parent = session.parentID;
@@ -84,7 +83,8 @@ function createObservedOwnership(input: {
               root.id === input.rootSessionId &&
               root.parentID === undefined &&
               root.time.created === input.rootIncarnation &&
-              sameLocation(root.location, input.location)
+              sameLocation(root.location, input.location) &&
+              !isTerminalChildParent(input.registry.get(parentId))
             );
           }
           current = parent;

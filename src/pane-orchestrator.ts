@@ -1,6 +1,10 @@
 import { createAsyncQueue } from "./async-queue.js";
 import type { AttachLauncher } from "./attach-launcher.js";
-import type { ChildSession, ChildSessionRegistry } from "./child-session.js";
+import {
+  type ChildSession,
+  type ChildSessionRegistry,
+  isTerminalChildParent,
+} from "./child-session.js";
 import { resolveSessionId } from "./event-resolver.js";
 import type { Logger } from "./logger.js";
 import type { ChildOwnershipResolver } from "./ownership-resolver.js";
@@ -360,6 +364,10 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
           }
           return;
         }
+        if (isTerminalChildParent(registry.get(current.parentId))) {
+          fail(current.sessionId, "parent_terminal");
+          return;
+        }
         await runSpawn(current.sessionId, kind);
       })
       .finally(() => {
@@ -486,6 +494,14 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       pendingSpawnRequests.delete(sessionId);
       return;
     }
+    if (isTerminalChildParent(registry.get(parentId))) {
+      pendingSpawnRequests.delete(sessionId);
+      logger.debug("Child parent is terminal before ownership resolution", {
+        sessionId,
+        parentId,
+      });
+      return;
+    }
 
     // Claimed before the await so a delete or duplicate create arriving
     // while ownership resolves is recorded against the in-flight attempt.
@@ -503,8 +519,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         }
         return;
       }
-      const parentState = registry.get(parentId)?.state;
-      if (parentState === "ignored" || parentState === "failed" || parentState === "closed") {
+      if (isTerminalChildParent(registry.get(parentId))) {
         pendingSpawnRequests.delete(sessionId);
         logger.debug("Child parent became terminal during ownership resolution", {
           sessionId,

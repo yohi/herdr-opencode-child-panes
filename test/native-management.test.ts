@@ -45,6 +45,7 @@ async function world(
     failSplit?: boolean;
     heartbeatMs?: number;
     stallAttachSessionRead?: boolean;
+    stallClose?: boolean;
   } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "nm-"));
@@ -84,6 +85,7 @@ async function world(
   const calls: Array<{ op: string; args: string[] }> = [];
   const serverInfoRequests: Array<{ signal?: AbortSignal } | undefined> = [];
   const sessionGetRequests: Array<{ signal?: AbortSignal } | undefined> = [];
+  const sessionGetSessionIds: string[] = [];
   const childCleanups = new Map<string, () => Promise<void> | void>();
   const listeners = new Set<Listener>();
   let notifyStalledReadStarted!: () => void;
@@ -92,6 +94,12 @@ async function world(
   });
   let releaseStalledRead: (() => void) | undefined;
   let stalledReadSignal: AbortSignal | undefined;
+  let notifyCloseStarted!: () => void;
+  const closeStarted = new Promise<void>((resolve) => {
+    notifyCloseStarted = resolve;
+  });
+  let releaseClose: (() => void) | undefined;
+  let stallNextClose = options.stallClose ?? false;
   let paneCounter = 0;
   const commands: string[] = [];
 
@@ -117,6 +125,7 @@ async function world(
             requestOptions?: { signal?: AbortSignal },
           ) => {
             sessionGetRequests.push(requestOptions);
+            sessionGetSessionIds.push(sessionID);
             if (options.stallAttachSessionRead && sessionID === "child" && panes.size > 1) {
               stalledReadSignal = requestOptions?.signal;
               notifyStalledReadStarted();
@@ -216,6 +225,13 @@ async function world(
       }
       if (args[1] === "close") {
         const paneId = args[2] ?? "";
+        if (stallNextClose) {
+          stallNextClose = false;
+          notifyCloseStarted();
+          await new Promise<void>((resolve) => {
+            releaseClose = resolve;
+          });
+        }
         panes.delete(paneId);
         const cleanup = childCleanups.get(paneId);
         childCleanups.delete(paneId);
@@ -273,6 +289,7 @@ async function world(
     calls,
     serverInfoRequests,
     sessionGetRequests,
+    sessionGetSessionIds,
     commands,
     listeners,
     childViews,
@@ -283,6 +300,10 @@ async function world(
     },
     releaseStalledRead() {
       releaseStalledRead?.();
+    },
+    closeStarted,
+    releaseClose() {
+      releaseClose?.();
     },
     startRoot,
     emit,
@@ -521,6 +542,29 @@ describe("Native TUI child pane management (product entry)", () => {
     expect(w.mutations("pane run")).toHaveLength(1);
     expect(w.mutations("pane close")).toHaveLength(0);
     expect(w.panes.has("child-pane-1")).toBe(true);
+  });
+
+  it("does not resolve a child under a deleted parent while its pane close is pending", async () => {
+    const w = await world({ stallClose: true });
+    await w.startRoot();
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+
+    try {
+      w.emit("session.deleted", { sessionID: "child" });
+      await w.closeStarted;
+      w.created("grandchild", "child");
+      w.active("grandchild");
+      await settle(100);
+
+      expect(w.sessionGetSessionIds).not.toContain("grandchild");
+      expect(w.mutations("pane split")).toHaveLength(1);
+      expect(w.mutations("pane run")).toHaveLength(1);
+    } finally {
+      w.releaseClose();
+    }
   });
 
   it("denies idle close after the child pane is routed to another session", async () => {

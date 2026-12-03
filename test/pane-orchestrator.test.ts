@@ -377,6 +377,83 @@ describe("createPaneOrchestrator", () => {
       expect(fixture.attach).not.toHaveBeenCalled();
     });
 
+    it("does not start ownership resolution for a child of a deleted parent", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      fixture.registry.setCloseReason(PARENT_ID, "deleted");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+
+      await fixture.orchestrator.handleEvent(createdEvent(CHILD_ID, PARENT_ID));
+
+      expect(fixture.isOwnedChild).not.toHaveBeenCalled();
+      expect(fixture.registry.has(CHILD_ID)).toBe(false);
+      expect(fixture.splitPane).not.toHaveBeenCalled();
+    });
+
+    it("does not register a child under a deleted parent after ownership resolution finishes", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
+      await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+
+      fixture.registry.setCloseReason(PARENT_ID, "deleted");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+      resolveOwnership(true);
+      await created;
+
+      expect(fixture.registry.has(CHILD_ID)).toBe(false);
+      expect(fixture.splitPane).not.toHaveBeenCalled();
+      expect(fixture.attach).not.toHaveBeenCalled();
+    });
+
+    it("does not split queued work under a deleted parent", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      await registerChild(fixture, "child-one");
+      await registerChild(fixture, "child-two");
+
+      let releaseAttach: ((attached: boolean) => void) | undefined;
+      let notifyAttachStarted!: () => void;
+      const attachStarted = new Promise<void>((resolve) => {
+        notifyAttachStarted = resolve;
+      });
+      fixture.attach.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseAttach = resolve;
+            notifyAttachStarted();
+          }),
+      );
+
+      const firstSpawn = fixture.orchestrator.handleEvent(activityEvent("child-one"));
+      await attachStarted;
+      const queuedSpawn = fixture.orchestrator.handleEvent(activityEvent("child-two"));
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+
+      fixture.registry.setCloseReason(PARENT_ID, "deleted");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+      releaseAttach?.(true);
+      await Promise.all([firstSpawn, queuedSpawn]);
+
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+      expect(fixture.registry.get("child-two")?.state).toBe("failed");
+      expect(fixture.registry.get("child-two")?.failureReason).toBe("parent_terminal");
+    });
+
+    it("keeps a child eligible with an idle-closing parent", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      fixture.registry.setCloseReason(PARENT_ID, "idle");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+
+      await registerChild(fixture, "idle-child");
+      await fixture.orchestrator.handleEvent(activityEvent("idle-child"));
+
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+      expect(fixture.attach).toHaveBeenCalledTimes(1);
+      expect(fixture.registry.get("idle-child")?.state).toBe("attached");
+    });
+
     it("does not start another ownership resolution for duplicate create while one is pending", async () => {
       const fixture = createFixture();
       const { created, resolveOwnership } = await holdOwnershipResolution(fixture);

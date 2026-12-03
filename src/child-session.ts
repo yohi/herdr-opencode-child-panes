@@ -23,6 +23,13 @@ export interface ChildSession {
   readonly updatedAt: number;
 }
 
+/** A parent is terminal only once its lifecycle ended or deletion made close permanent. */
+export function isTerminalChildParent(parent: ChildSession | undefined): boolean {
+  if (!parent) return false;
+  if (parent.state === "closing") return parent.closeReason === "deleted";
+  return parent.state === "closed" || parent.state === "ignored" || parent.state === "failed";
+}
+
 export interface ChildSessionRegistry {
   register(sessionId: string, parentId: string): boolean;
   get(sessionId: string): ChildSession | undefined;
