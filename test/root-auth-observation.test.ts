@@ -1,9 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   type RootAuthDeps,
+  createDefaultRootAuthObservation,
   createRootAuthObservation,
   sameServerUrl,
 } from "../src/root-auth-observation.js";
+
+vi.mock("@opencode/client/promise", () => ({
+  OpenCode: { make: vi.fn() },
+  isUnauthorizedError: () => false,
+}));
+vi.mock("@opencode/client/service", () => ({
+  Service: { discover: vi.fn(async () => undefined), headers: vi.fn() },
+}));
+vi.mock("../src/herdr-status.js", () => ({
+  readHerdrStatus: vi.fn(async () => ({ version: "0.9.4", protocol: 22 })),
+}));
 
 const PASSWORD = "dummy-root-observation-password";
 const expectedServer = { pid: 4242, version: "2.3.2", url: "http://127.0.0.1:43121/" };
@@ -118,6 +130,20 @@ describe("Root authentication observation", () => {
     });
     expect(result).toBeUndefined();
     expect(discover).not.toHaveBeenCalled();
+  });
+
+  it("bounds the default Root server identity request with an abort signal", async () => {
+    const info = vi.fn(async (_options?: { signal?: AbortSignal }) => ({
+      pid: expectedServer.pid,
+      version: expectedServer.version,
+      urls: [expectedServer.url],
+    }));
+    const observation = createDefaultRootAuthObservation({ client: { server: { info } } });
+
+    await observation();
+
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info.mock.calls[0]?.[0]?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("is unknown when Herdr's version cannot be observed", async () => {

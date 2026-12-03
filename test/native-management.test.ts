@@ -44,6 +44,7 @@ async function world(
     onRun?: "child" | "none";
     failSplit?: boolean;
     heartbeatMs?: number;
+    stallAttachSessionRead?: boolean;
   } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "nm-"));
@@ -81,8 +82,16 @@ async function world(
     ["root", { pane_id: "root", terminal_id: "rt", workspace_id: "w", tab_id: "t" }],
   ]);
   const calls: Array<{ op: string; args: string[] }> = [];
+  const serverInfoRequests: Array<{ signal?: AbortSignal } | undefined> = [];
+  const sessionGetRequests: Array<{ signal?: AbortSignal } | undefined> = [];
   const childCleanups = new Map<string, () => Promise<void> | void>();
   const listeners = new Set<Listener>();
+  let notifyStalledReadStarted!: () => void;
+  const stalledReadStarted = new Promise<void>((resolve) => {
+    notifyStalledReadStarted = resolve;
+  });
+  let releaseStalledRead: (() => void) | undefined;
+  let stalledReadSignal: AbortSignal | undefined;
   let paneCounter = 0;
   const commands: string[] = [];
 
@@ -96,9 +105,34 @@ async function world(
       options: {},
       location: { directory: "/work" },
       client: {
-        server: { info: async () => serverInfo },
+        server: {
+          info: async (requestOptions?: { signal?: AbortSignal }) => {
+            serverInfoRequests.push(requestOptions);
+            return serverInfo;
+          },
+        },
         session: {
-          get: async ({ sessionID }: { sessionID: string }) => {
+          get: async (
+            { sessionID }: { sessionID: string },
+            requestOptions?: { signal?: AbortSignal },
+          ) => {
+            sessionGetRequests.push(requestOptions);
+            if (options.stallAttachSessionRead && sessionID === "child" && panes.size > 1) {
+              stalledReadSignal = requestOptions?.signal;
+              notifyStalledReadStarted();
+              await new Promise<void>((resolve, reject) => {
+                releaseStalledRead = resolve;
+                const signal = requestOptions?.signal;
+                if (!signal) return;
+                if (signal.aborted) {
+                  reject(new Error("session read aborted"));
+                  return;
+                }
+                signal.addEventListener("abort", () => reject(new Error("session read aborted")), {
+                  once: true,
+                });
+              });
+            }
             const value = sessions.get(sessionID);
             if (!value) throw { _tag: "SessionNotFoundError", sessionID };
             return structuredClone(value);
@@ -237,10 +271,19 @@ async function world(
     sessions,
     panes,
     calls,
+    serverInfoRequests,
+    sessionGetRequests,
     commands,
     listeners,
     childViews,
     childCleanups,
+    stalledReadStarted,
+    get stalledReadSignal() {
+      return stalledReadSignal;
+    },
+    releaseStalledRead() {
+      releaseStalledRead?.();
+    },
     startRoot,
     emit,
     created,
@@ -263,6 +306,31 @@ async function fixtureObservation() {
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("Native TUI child pane management (product entry)", () => {
+  it("aborts a stalled attach read so disposal rolls back before returning", async () => {
+    const w = await world({ stallAttachSessionRead: true });
+    const timeoutMs = 100;
+    const { cleanup } = await w.startRoot({ completionTimeoutMs: timeoutMs });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane split")).toHaveLength(1), { timeout: 3_000 });
+    await w.stalledReadStarted;
+
+    const cleanupPromise = cleanup?.() ?? Promise.resolve();
+    const cleanupFinishedBeforeRelease = await Promise.race([
+      cleanupPromise.then(() => true),
+      settle(timeoutMs * 3).then(() => false),
+    ]);
+    if (!cleanupFinishedBeforeRelease) w.releaseStalledRead();
+    await cleanupPromise;
+
+    expect(cleanupFinishedBeforeRelease).toBe(true);
+    expect(w.stalledReadSignal?.aborted).toBe(true);
+    expect(w.mutations("pane run")).toHaveLength(0);
+    expect(w.mutations("pane close")).toHaveLength(1);
+    expect(w.panes.has("child-pane-1")).toBe(false);
+  });
+
   it("spawns, attaches through the launcher, idle-closes under guard and reopens a child", async () => {
     const w = await world({ heartbeatMs: 2_000 });
     const { root } = await w.startRoot();
@@ -308,6 +376,14 @@ describe("Native TUI child pane management (product entry)", () => {
     expect(w.mutations("pane split")).toHaveLength(2);
     // Child TUIs never subscribe to events or manage panes.
     for (const view of w.childViews.values()) expect(view.dataListeners.size).toBe(0);
+    expect(w.serverInfoRequests.length).toBeGreaterThan(0);
+    expect(w.sessionGetRequests.length).toBeGreaterThan(0);
+    expect(w.serverInfoRequests.every((request) => request?.signal instanceof AbortSignal)).toBe(
+      true,
+    );
+    expect(w.sessionGetRequests.every((request) => request?.signal instanceof AbortSignal)).toBe(
+      true,
+    );
   });
 
   it("does not spawn twice for duplicate events", async () => {

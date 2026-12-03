@@ -4,6 +4,7 @@ import type { AuthObservation } from "./auth-profile.js";
 import { parseConfig } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
 import { createNativeManagement } from "./native-management.js";
+import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 import { createPassiveManagement } from "./passive-attach.js";
 import { createPassiveStorageChannel } from "./passive-channel.js";
 import {
@@ -134,8 +135,13 @@ async function setupRoot(
 
   const observe = createRootObserver({
     route: () => ctx.ui.router.current(),
-    serverInfo: () => ctx.client.server.info(),
-    sessionGet: (id) => ctx.client.session.get({ sessionID: id }),
+    serverInfo: () =>
+      ctx.client.server.info({ signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS) }),
+    sessionGet: (id) =>
+      ctx.client.session.get(
+        { sessionID: id },
+        { signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS) },
+      ),
     paneGet: async (id) => {
       const pane = await herdr.getPane(id);
       return pane.status === "found" ? pane.pane : null;
@@ -274,8 +280,16 @@ async function setupPassiveChild(
     passive,
     encoded,
     client: {
-      server: { info: () => ctx.client.server.info() },
-      session: { get: (request: { sessionID: string }) => ctx.client.session.get(request) },
+      server: {
+        info: () =>
+          ctx.client.server.info({ signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS) }),
+      },
+      session: {
+        get: (request: { sessionID: string }) =>
+          ctx.client.session.get(request, {
+            signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS),
+          }),
+      },
     },
     router: {
       navigate: (destination: { type: "session"; sessionID: string }) =>

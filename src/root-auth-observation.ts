@@ -2,6 +2,7 @@ import { OpenCode, isUnauthorizedError } from "@opencode/client/promise";
 import { type Endpoint, Service } from "@opencode/client/service";
 import type { AuthObservation } from "./auth-profile.js";
 import { type HerdrStatus, readHerdrStatus } from "./herdr-status.js";
+import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 
 /**
  * Root-side, non-secret authentication observation for the Guard. It never reports
@@ -130,12 +131,20 @@ export function createRootAuthObservation(
 /** Product wiring: public client for the Root's own identity, public Service API for discovery. */
 export function createDefaultRootAuthObservation(ctx: {
   readonly client: {
-    readonly server: { info(): Promise<{ pid: number; version: string; urls: readonly string[] }> };
+    readonly server: {
+      info(options?: { signal?: AbortSignal }): Promise<{
+        pid: number;
+        version: string;
+        urls: readonly string[];
+      }>;
+    };
   };
 }): () => Promise<Observation | undefined> {
   return createRootAuthObservation({
     expected: async () => {
-      const info = await ctx.client.server.info();
+      const info = await ctx.client.server.info({
+        signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS),
+      });
       return { pid: info.pid, version: info.version, url: info.urls[0] ?? "" };
     },
     discover: (version) => Service.discover({ version }),

@@ -56,6 +56,8 @@ async function host() {
       { id: "child", time: { created: 20 }, location: { directory: "/work" }, parentID: rootId },
     ],
   ]);
+  const serverInfoRequests: Array<{ signal?: AbortSignal } | undefined> = [];
+  const sessionGetRequests: Array<{ signal?: AbortSignal } | undefined> = [];
   const stores = new Map<string, object>();
   let failNextStatusWrite = false;
   let statusFailureCount = 0;
@@ -116,9 +118,18 @@ async function host() {
       options: {},
       location: { directory: "/work" },
       client: {
-        server: { info: async () => serverInfo },
+        server: {
+          info: async (requestOptions?: { signal?: AbortSignal }) => {
+            serverInfoRequests.push(requestOptions);
+            return serverInfo;
+          },
+        },
         session: {
-          get: async ({ sessionID }: { sessionID: string }) => {
+          get: async (
+            { sessionID }: { sessionID: string },
+            requestOptions?: { signal?: AbortSignal },
+          ) => {
+            sessionGetRequests.push(requestOptions);
             const value = sessions.get(sessionID);
             if (!value) throw { _tag: "SessionNotFoundError", sessionID };
             return structuredClone(value);
@@ -148,6 +159,8 @@ async function host() {
     sessions,
     herdr,
     context,
+    serverInfoRequests,
+    sessionGetRequests,
     env,
     panes,
     stores,
@@ -256,6 +269,20 @@ describe("Root Native TUI wiring", () => {
     await cleanup?.();
     expect(await socketExists(h.rootId, runtime.owner.generation)).toBe(false);
     expect(await lockFree(h)).toBe(true);
+    await cleanup?.();
+  });
+
+  it("bounds Root server and session validation reads with abort signals", async () => {
+    const h = await host();
+    const { cleanup } = await startRoot(h);
+
+    await vi.waitFor(() => {
+      expect(h.serverInfoRequests.length).toBeGreaterThan(0);
+      expect(h.sessionGetRequests.length).toBeGreaterThan(0);
+    });
+
+    expect(h.serverInfoRequests[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(h.sessionGetRequests[0]?.signal).toBeInstanceOf(AbortSignal);
     await cleanup?.();
   });
 

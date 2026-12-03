@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { type ChildEvidence, createTargetGuardedHerdrClient } from "./guarded-herdr-client.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import type { MutationResult } from "./mutation-result.js";
+import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 import type { acquireGuard } from "./ownership-guard.js";
 import { createPassiveStorageChannel } from "./passive-channel.js";
 import type { TargetObservationInput } from "./passive-existing.js";
@@ -73,10 +74,11 @@ export function createRootRuntime(input: {
   function observations(
     target: PassiveTarget,
   ): Omit<TargetObservationInput, "encoded" | "launchEvidence"> {
+    const signal = AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS);
     return {
       client: {
-        server: { info: () => host.client.server.info() },
-        session: { get: (request) => host.client.session.get(request) },
+        server: { info: () => host.client.server.info({ signal }) },
+        session: { get: (request) => host.client.session.get(request, { signal }) },
       },
       location: () => host.location,
       paneContext: target.pane,

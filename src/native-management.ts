@@ -7,6 +7,7 @@ import type { ChildSessionRegistry } from "./child-session.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import type { Logger } from "./logger.js";
 import type { MutationResult } from "./mutation-result.js";
+import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 import type { ChildOwnershipResolver } from "./ownership-resolver.js";
 import { createPaneOrchestrator } from "./pane-orchestrator.js";
 import { buildPassiveTargetCommand } from "./passive-target.js";
@@ -62,6 +63,7 @@ function createObservedOwnership(input: {
     async isOwnedChild({ sessionId, parentId }) {
       try {
         if (sessionId === parentId) return false;
+        const signal = AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS);
         // A parent that already ended its lifecycle cannot adopt new children.
         const tracked = input.registry.get(parentId)?.state;
         if (tracked === "ignored" || tracked === "failed" || tracked === "closed") return false;
@@ -70,14 +72,14 @@ function createObservedOwnership(input: {
         for (let depth = 0; depth < MAX_ANCESTRY_DEPTH; depth++) {
           if (seen.has(current)) return false;
           seen.add(current);
-          const session = await input.client.session.get({ sessionID: current });
+          const session = await input.client.session.get({ sessionID: current }, { signal });
           if (session.id !== current || !sameLocation(session.location, input.location))
             return false;
           const parent = session.parentID;
           if (!parent) return false;
           if (current === sessionId && parent !== parentId) return false;
           if (parent === input.rootSessionId) {
-            const root = await input.client.session.get({ sessionID: parent });
+            const root = await input.client.session.get({ sessionID: parent }, { signal });
             return (
               root.id === input.rootSessionId &&
               root.parentID === undefined &&
@@ -206,7 +208,10 @@ export function createGuardedAdapters(input: {
         return false;
       };
       try {
-        const session = await input.client.session.get({ sessionID: sessionId });
+        const deadline = Date.now() + input.completionTimeoutMs;
+        const signal = AbortSignal.timeout(input.completionTimeoutMs);
+        const session = await input.client.session.get({ sessionID: sessionId }, { signal });
+        if (Date.now() >= deadline || input.isStopped()) return fail();
         if (session.id !== sessionId || !session.parentID) return fail();
         const target = await runtime.issueLaunch(
           split,
@@ -220,21 +225,20 @@ export function createGuardedAdapters(input: {
           },
           randomUUID(),
         );
-        if (!target) return fail();
+        if (!target || Date.now() >= deadline || input.isStopped()) return fail();
         const authority = await runtime.registry.startupAuthority(target.launchId);
         const command = buildPassiveTargetCommand(target);
-        if (!authority || !command) return fail();
+        if (!authority || !command || Date.now() >= deadline || input.isStopped()) return fail();
         const run = await runtime.guarded.executeStartup(
           { kind: "run", paneId: target.pane.paneId, command, generation },
           authority,
           auth,
         );
         // An unknown result already quarantines the guard; it is never retried here.
-        if (run.status !== "applied") return fail();
+        if (run.status !== "applied" || Date.now() >= deadline || input.isStopped()) return fail();
 
         // Success is the Root's own confirmation of the child's completion, followed by
         // continuously revalidated child evidence, never merely a started process.
-        const deadline = Date.now() + input.completionTimeoutMs;
         let confirmed = false;
         while (Date.now() < deadline && !input.isStopped()) {
           if (!confirmed) confirmed = await runtime.confirmLaunch(target.launchId);
@@ -276,7 +280,9 @@ export function createNativeManagement(
       profile: options.profile,
       async observe() {
         const [info, rest] = await Promise.all([
-          options.ctx.client.server.info(),
+          options.ctx.client.server.info({
+            signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS),
+          }),
           options.observation?.(),
         ]);
         if (!rest) return;
