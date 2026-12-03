@@ -106,6 +106,8 @@ export interface CreatePaneOrchestratorOptions {
   readonly herdrClient: HerdrClient;
   /** Guarded cleanup for a Root-created pane whose launch is not yet confirmed. */
   readonly rollbackPane?: (paneId: string) => Promise<boolean>;
+  /** Deletes a pane only when its confirmed session is gone and it is still routed there. */
+  readonly closeDeletedPane?: (paneId: string, sessionId: string) => Promise<boolean>;
   /** Decides whether a created session belongs to this pane. */
   readonly ownershipResolver: ChildOwnershipResolver;
   /** Registry tracking child session lifecycle state. */
@@ -142,6 +144,8 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   const herdrClient = options.herdrClient;
   const rollbackPane =
     options.rollbackPane ?? ((childPaneId: string) => herdrClient.closePane(childPaneId));
+  const closeDeletedPane =
+    options.closeDeletedPane ?? ((childPaneId: string) => herdrClient.closePane(childPaneId));
   const ownershipResolver = options.ownershipResolver;
   const registry = options.registry;
   const attachLauncher = options.attachLauncher;
@@ -241,9 +245,12 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   ): Promise<void> {
     idleDuringSpawn.delete(sessionId);
     registry.setPaneId(sessionId, childPaneId);
-    const closed = await (rollback
-      ? rollbackPane(childPaneId)
-      : herdrClient.closePane(childPaneId));
+    const deleted = registry.get(sessionId)?.closeReason === "deleted";
+    const closed = rollback
+      ? await rollbackPane(childPaneId)
+      : deleted
+        ? await closeDeletedPane(childPaneId, sessionId)
+        : await herdrClient.closePane(childPaneId);
     if (closed) {
       // Deletion closes are terminal; no handoff is possible.
       finalizeSuccessfulClose(sessionId, childPaneId);
@@ -407,7 +414,11 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       if (!current || current.state !== "closing") {
         return;
       }
-      if (await herdrClient.closePane(childPaneId)) {
+      const deleted = current.closeReason === "deleted";
+      const closed = deleted
+        ? await closeDeletedPane(childPaneId, sessionId)
+        : await herdrClient.closePane(childPaneId);
+      if (closed) {
         const reopenRequested = finalizeSuccessfulClose(sessionId, childPaneId);
         logger.info("Child pane closed", { sessionId, paneId: childPaneId });
         if (reopenRequested) {
@@ -417,6 +428,12 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
           }
         }
         return;
+      }
+      const latest = registry.get(sessionId);
+      if (!deleted && latest?.state === "closing" && latest.closeReason === "deleted") {
+        // Deletion may arrive during an idle close. Retry immediately through
+        // the deletion-specific route and Root split-proof checks.
+        continue;
       }
       if (attempt >= retries) {
         fail(sessionId, "close_failed");

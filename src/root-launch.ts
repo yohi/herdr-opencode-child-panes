@@ -262,6 +262,56 @@ export function createRootLaunchRegistry(owner: Owner) {
         return;
       }
     },
+    /** A short-lived route hint used only to veto deletion cleanup after reassignment. */
+    async childRouteSessionId(
+      paneId: string,
+      readStatus: () => Promise<unknown>,
+    ): Promise<string | undefined> {
+      try {
+        const matches = [...records.values()].filter(
+          (record) => record.pane.paneId === paneId && confirmed.has(record.launchId),
+        );
+        if (matches.length !== 1) return;
+        const record = await activeEvidence(matches[0].launchId);
+        if (!record) return;
+        const raw = JSON.stringify(await readStatus());
+        if (!raw) return;
+        const state: unknown = JSON.parse(raw);
+        if (typeof state !== "object" || state === null || Array.isArray(state)) return;
+        const item = state as Record<string, unknown>;
+        if (
+          Object.keys(item)
+            .sort((left, right) => left.localeCompare(right))
+            .join(",") !== "expiresAt,observedAt,routeSessionId,target,version" ||
+          item.version !== 1 ||
+          typeof item.routeSessionId !== "string" ||
+          item.routeSessionId.length === 0 ||
+          item.routeSessionId.length > 1_024 ||
+          JSON.stringify(item.target) !== JSON.stringify(record) ||
+          typeof item.observedAt !== "number" ||
+          !Number.isFinite(item.observedAt) ||
+          typeof item.expiresAt !== "number" ||
+          !Number.isFinite(item.expiresAt) ||
+          item.observedAt < record.issuedAt ||
+          item.observedAt > Date.now() + 5_000 ||
+          item.expiresAt <= Date.now() ||
+          item.expiresAt > Date.now() + 5_000 ||
+          item.expiresAt <= item.observedAt ||
+          item.expiresAt - item.observedAt > 5_000
+        )
+          return;
+        if (
+          raw !== JSON.stringify(await readStatus()) ||
+          !(await activeEvidence(record.launchId)) ||
+          !records.has(record.launchId) ||
+          item.expiresAt <= Date.now()
+        )
+          return;
+        return item.routeSessionId;
+      } catch {
+        return;
+      }
+    },
     async startupAuthority(launchId: string): Promise<StartupAuthority | undefined> {
       const target = await launchEvidence(launchId);
       if (!target || !records.has(launchId) || confirmed.has(launchId)) return;

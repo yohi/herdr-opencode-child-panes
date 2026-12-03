@@ -407,6 +407,35 @@ describe("Native TUI child pane management (product entry)", () => {
     );
   });
 
+  it("closes a deleted child pane and frees capacity", async () => {
+    const w = await world({ heartbeatMs: 2_000 });
+    await w.startRoot({}, { HERDR_CHILD_PANES_MAX: "1" });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await vi.waitFor(() =>
+      expect(w.childViews.get("child-pane-1")?.navigate).toHaveBeenCalledWith({
+        type: "session",
+        sessionID: "child",
+      }),
+    );
+    await settle(100);
+
+    w.sessions.delete("child");
+    w.emit("session.deleted", { sessionID: "child" });
+
+    await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), { timeout: 3_000 });
+    expect(w.panes.has("child-pane-1")).toBe(false);
+
+    w.created("child-b", w.rootId);
+    w.active("child-b");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(2), { timeout: 3_000 });
+    expect(w.mutations("pane split")).toHaveLength(2);
+    expect(w.panes.has("child-pane-2")).toBe(true);
+  });
+
   it("does not spawn twice for duplicate events", async () => {
     const w = await world();
     await w.startRoot();
@@ -553,6 +582,7 @@ describe("Native TUI child pane management (product entry)", () => {
     await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
 
     try {
+      w.sessions.delete("child");
       w.emit("session.deleted", { sessionID: "child" });
       await w.closeStarted;
       w.created("grandchild", "child");
@@ -740,6 +770,7 @@ describe("Guarded adapters", () => {
     });
     expect(attached).toBe(true);
     expect(await runtime.childEvidence("child-pane-1")).toBeDefined();
+    expect(await runtime.childRouteSessionId("child-pane-1")).toBe("child");
     expect(await rollbackPane("child-pane-1")).toBe(false);
     expect(await runtime.childEvidence("child-pane-1")).toBeDefined();
     expect(registry.paneCapacityCount()).toBe(1);
@@ -751,6 +782,31 @@ describe("Guarded adapters", () => {
     expect(await herdrClient.closePane("child-pane-1")).toBe(true);
     expect(w.mutations("pane close").map((call) => call.args[2])).toEqual(["child-pane-1"]);
     expect(registry.reservePaneCapacity("child-b", 1)).toBe(true);
+  });
+
+  it("closes a deleted attached pane when route and missing-session evidence agree", async () => {
+    const { w, registry, runtime, herdrClient, attachLauncher, closeDeletedPane } = await adapters({
+      heartbeatMs: 2_000,
+    });
+    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
+    expect(
+      await attachLauncher.attach({
+        paneId: pane,
+        sessionId: "child",
+        serverUrl: new URL("http://127.0.0.1:3000/"),
+        directory: "/work",
+      }),
+    ).toBe(true);
+    expect(await runtime.childRouteSessionId(pane)).toBe("child");
+
+    w.sessions.delete("child");
+    expect(await runtime.childRouteSessionId(pane)).toBe("child");
+    expect(await closeDeletedPane(pane, "child")).toBe(true);
+    expect(w.panes.has(pane)).toBe(false);
+    expect(registry.paneCapacityCount()).toBe(0);
   });
 
   it("does not leave launch authority after the first Root evidence pulse fails", async () => {

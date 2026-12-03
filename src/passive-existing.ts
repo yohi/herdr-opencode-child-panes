@@ -229,8 +229,8 @@ export function observeActiveTarget(
 }
 
 /**
- * Caller schedules this heartbeat. An unsuccessful current observation attempts
- * to clear the old notification; otherwise its short TTL bounds staleness.
+ * Caller schedules this heartbeat. An unsuccessful observation publishes only
+ * a route hint (never child evidence), or clears it when no session is routed.
  */
 export function publishChildStatus(
   result: PassiveSessionResult,
@@ -254,14 +254,20 @@ async function publishChildStatusNow(
   supplied: PassiveSessionInput,
   write: (status: ChildStatus | undefined) => Promise<void>,
 ): Promise<boolean> {
+  let routeTarget: PassiveTarget | undefined;
+  let routeInput: PassiveSessionInput | undefined;
+  let allowRouteHint = false;
   try {
     requireCondition(
       result.status === "attached" && confirmedResults.get(result) === JSON.stringify(result),
       "unconfirmed",
     );
     const target = structuredClone(result.target);
+    routeTarget = target;
     const input = { ...supplied, paneContext: { ...supplied.paneContext } };
+    routeInput = input;
     requireCondition(input.passive.passive, "not-passive");
+    allowRouteHint = true;
     const current = input.router.current();
     requireCondition(
       current.type === "session" && current.sessionID === target.child.sessionId,
@@ -284,7 +290,24 @@ async function publishChildStatusNow(
     return true;
   } catch {
     try {
-      await write(undefined);
+      const current = allowRouteHint ? routeInput?.router.current() : undefined;
+      if (
+        routeTarget &&
+        current?.type === "session" &&
+        current.sessionID.length > 0 &&
+        current.sessionID.length <= 1_024
+      ) {
+        const observedAt = Date.now();
+        await write({
+          version: 1,
+          target: routeTarget,
+          routeSessionId: current.sessionID,
+          observedAt,
+          expiresAt: observedAt + 5_000,
+        });
+      } else {
+        await write(undefined);
+      }
     } catch {
       /* TTL still bounds stale notification. */
     }

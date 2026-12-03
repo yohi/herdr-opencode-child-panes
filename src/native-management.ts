@@ -119,6 +119,13 @@ export function createGuardedAdapters(input: {
   const { runtime, herdr, auth } = input;
   const generation = runtime.owner.generation;
   const splits = new Map<string, MutationResult<TypedMutationEvidence>>();
+  const attachedSplits = new Map<
+    string,
+    {
+      readonly split: MutationResult<TypedMutationEvidence>;
+      readonly sessionId: string;
+    }
+  >();
 
   const herdrClient: HerdrClient = {
     async getPane(paneId) {
@@ -175,6 +182,8 @@ export function createGuardedAdapters(input: {
       const result = await runtime.guarded.execute({ kind: "close", paneId, generation });
       if (result.status !== "applied") return false;
       runtime.retire(paneId);
+      splits.delete(paneId);
+      attachedSplits.delete(paneId);
       input.registry.releasePaneCapacity(paneId);
       return true;
     },
@@ -192,6 +201,37 @@ export function createGuardedAdapters(input: {
     );
     if (result.status !== "applied") return false;
     splits.delete(paneId);
+    input.registry.releasePaneCapacity(paneId);
+    return true;
+  }
+
+  async function closeDeletedPane(paneId: string, sessionId: string): Promise<boolean> {
+    const attached = attachedSplits.get(paneId);
+    if (!attached || attached.sessionId !== sessionId) return false;
+    if ((await runtime.childRouteSessionId(paneId)) !== sessionId) return false;
+    try {
+      await input.client.session.get(
+        { sessionID: sessionId },
+        { signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS) },
+      );
+      return false;
+    } catch (error) {
+      if (
+        typeof error !== "object" ||
+        error === null ||
+        !("_tag" in error) ||
+        error._tag !== "SessionNotFoundError"
+      )
+        return false;
+    }
+    if ((await runtime.childRouteSessionId(paneId)) !== sessionId) return false;
+    runtime.retire(paneId);
+    const result = await runtime.guarded.executeRollbackClose(
+      { kind: "close", paneId, generation },
+      attached.split,
+    );
+    if (result.status !== "applied") return false;
+    attachedSplits.delete(paneId);
     input.registry.releasePaneCapacity(paneId);
     return true;
   }
@@ -247,6 +287,10 @@ export function createGuardedAdapters(input: {
             const evidence = await runtime.childEvidence(target.pane.paneId);
             if (evidence && Date.now() < deadline && !input.isStopped()) {
               splits.delete(paneId);
+              attachedSplits.set(paneId, {
+                split,
+                sessionId: target.child.sessionId,
+              });
               return true;
             }
           }
@@ -260,7 +304,16 @@ export function createGuardedAdapters(input: {
     },
   };
 
-  return { herdrClient, attachLauncher, rollbackPane, forget: () => splits.clear() };
+  return {
+    herdrClient,
+    attachLauncher,
+    rollbackPane,
+    closeDeletedPane,
+    forget: () => {
+      splits.clear();
+      attachedSplits.clear();
+    },
+  };
 }
 
 /**
@@ -328,6 +381,7 @@ export function createNativeManagement(
       attachLauncher: adapters.attachLauncher,
       logger: silentLogger,
       rollbackPane: adapters.rollbackPane,
+      closeDeletedPane: adapters.closeDeletedPane,
     });
 
     const unsubscribe = options.ctx.data.listen(({ details }) => {
