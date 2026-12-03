@@ -123,8 +123,6 @@ export function createTargetGuardedHerdrClient(deps: {
   readonly owner: Owner;
   readonly client: TypedClient;
   readonly childEvidence: (paneId: string) => Promise<ChildEvidence | undefined>;
-  /** Root-issued attribution for closing a pane after its OpenCode session is deleted. */
-  readonly closeEvidence?: (paneId: string) => Promise<ChildEvidence | undefined>;
   readonly resizeBoundary: (
     paneId: string,
   ) => Promise<{ readonly complete: boolean; readonly affected: readonly string[] } | undefined>;
@@ -222,9 +220,6 @@ export function createTargetGuardedHerdrClient(deps: {
   async function child(paneId: string): Promise<ChildEvidence | undefined> {
     return validateTargetEvidence(await deps.childEvidence(paneId), paneId);
   }
-  async function closeTarget(paneId: string): Promise<ChildEvidence | undefined> {
-    return validateTargetEvidence(await (deps.closeEvidence ?? deps.childEvidence)(paneId), paneId);
-  }
   async function targetMatches(
     paneId: string,
     proof?: Pick<ChildEvidence, "terminalId" | "workspaceId" | "tabId">,
@@ -300,12 +295,26 @@ export function createTargetGuardedHerdrClient(deps: {
       input: { readonly kind: "close"; readonly paneId: string; readonly generation: string },
       split: MutationResult<TypedMutationEvidence>,
     ): Promise<MutationResult<TypedMutationEvidence>> {
-      // Keep the Guard fail-closed for JavaScript callers and erased type casts.
-      if ((input as { readonly kind?: unknown } | null)?.kind !== "close")
+      // Reject a runtime accessor before it can return different operations at
+      // the check and capture boundaries.
+      if (!input || typeof input !== "object") {
         return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
-      const rollback = verifiedRollbackSplit(split, input.paneId);
+      }
+      let request: typeof input;
+      try {
+        const kind = Object.getOwnPropertyDescriptor(input, "kind");
+        if (!kind || !("value" in kind) || kind.value !== "close")
+          return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+        request = structuredClone(input);
+      } catch {
+        return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+      }
+      // Validate and authorize only the captured request, never the caller-owned
+      // object. Accessors on other fields may also have affected its snapshot.
+      if (request.kind !== "close")
+        return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+      const rollback = verifiedRollbackSplit(split, request.paneId);
       if (!rollback) return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
-      const request = structuredClone(input);
       rollbackRequests.set(request, rollback);
       return this.execute(request);
     },
@@ -339,7 +348,7 @@ export function createTargetGuardedHerdrClient(deps: {
             authority &&
             checkStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile);
           if (authority && !startup) return { status: "rejected", reason: "startup-invalid" };
-          const getProof = captured.kind === "close" ? closeTarget : child;
+          const getProof = child;
           if (rollback && !rollbackSplitStillValid(rollback, captured.paneId))
             return { status: "rejected", reason: "rollback-invalid" };
           const proof = rollback

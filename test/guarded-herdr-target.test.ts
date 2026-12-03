@@ -638,6 +638,38 @@ describe.skipIf(process.platform !== "linux")(
         { observe: async () => current },
       );
     });
+    it("rejects rollback requests whose kind changes through an accessor", async () => {
+      await withOwner("target-rollback-accessor-", async ({ owner }) => {
+        const runner = vi.fn<Runner>(async (_path, args) => {
+          if (args[1] === "get")
+            return JSON.stringify({
+              result: { pane: args[2] === "root-pane" ? rootPane : childPane },
+            });
+          if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+          if (args[1] === "run") return "";
+          throw new Error("unexpected");
+        });
+        const guard = createGuard(owner, runner);
+        const split = await guard.execute(splitInput(owner));
+        expect(split.status).toBe("applied");
+
+        let kindReads = 0;
+        const input = Object.defineProperties(
+          { paneId: "child", generation: owner.generation, command: "echo unauthorized" },
+          {
+            kind: {
+              enumerable: true,
+              get: () => (kindReads++ === 0 ? "close" : "run"),
+            },
+          },
+        );
+        const result = await guard.executeRollbackClose(input as never, split);
+
+        expect(result.status).toBe("rejected");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(0);
+        expect(runner.mock.calls.filter((call) => call[1][1] === "close")).toHaveLength(0);
+      });
+    });
     it("never calls a failed child read a successful close", async () => {
       await withOwner("target-close-unknown-", async ({ owner }) => {
         let dispatched = false;

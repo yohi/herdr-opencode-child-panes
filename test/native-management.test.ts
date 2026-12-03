@@ -418,7 +418,36 @@ describe("Native TUI child pane management (product entry)", () => {
     expect(w.mutations("pane run")).toHaveLength(1);
   });
 
-  it("does not resurrect a deleted session", async () => {
+  it("retains pane capacity when a deleted child session cannot be attributed", async () => {
+    const w = await world();
+    await w.startRoot({}, { HERDR_CHILD_PANES_MAX: "1" });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await settle(100);
+
+    const child = w.childViews.get("child-pane-1");
+    if (!child) throw new Error("child view unavailable");
+    child.setRoute({ type: "session", sessionID: "child-b" });
+    await settle(100);
+    w.sessions.delete("child");
+    w.emit("session.deleted", { sessionID: "child" });
+    await settle(300);
+    const splits = w.mutations("pane split").length;
+    w.active("child");
+    w.created("child", w.rootId);
+    w.active("child");
+    w.created("child-b", w.rootId);
+    w.active("child-b");
+    await settle(250);
+    expect(w.mutations("pane split")).toHaveLength(splits);
+    expect(w.mutations("pane run")).toHaveLength(1);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    expect(w.panes.has("child-pane-1")).toBe(true);
+  });
+
+  it("denies idle close after the child pane is routed to another session", async () => {
     const w = await world();
     await w.startRoot();
     await vi.waitFor(() => expect(w.listeners.size).toBe(1));
@@ -426,19 +455,16 @@ describe("Native TUI child pane management (product entry)", () => {
     w.active("child");
     await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
     await settle(100);
-    w.sessions.delete("child");
-    w.emit("session.deleted", { sessionID: "child" });
-    await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1));
-    const splits = w.mutations("pane split").length;
-    w.active("child");
-    w.created("child", w.rootId);
-    w.active("child");
-    await settle(250);
-    expect(w.mutations("pane split")).toHaveLength(splits);
-    // Root-issued pane provenance remains sufficient to close its pane after
-    // the public session record has disappeared.
-    expect(w.mutations("pane close")[0].args).toContain("child-pane-1");
-    expect(w.panes.has("child-pane-1")).toBe(false);
+
+    const child = w.childViews.get("child-pane-1");
+    if (!child) throw new Error("child view unavailable");
+    child.setRoute({ type: "session", sessionID: "child-b" });
+    await settle(100);
+    w.idle("child");
+    await settle(300);
+
+    expect(w.mutations("pane close")).toHaveLength(0);
+    expect(w.panes.has("child-pane-1")).toBe(true);
   });
 });
 
