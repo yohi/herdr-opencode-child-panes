@@ -66,7 +66,7 @@ export function runCommand(
       if (!exit || !outDrained || !errDrained) return;
       const { code, signal } = exit;
       finish(() => {
-        if (code === 0 && !signal) return resolve(stdout);
+        if (code === 0 && !signal && !killed) return resolve(stdout);
         reject(
           Object.assign(new Error("command failed"), {
             code: code ?? undefined,

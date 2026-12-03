@@ -45,6 +45,29 @@ describe("runCommand", () => {
     expect(Date.now() - startedAt).toBeLessThan(1_000);
   });
 
+  it("rejects zero exit while a descendant holds pipes after timeout", async () => {
+    const [bin, args] = node(`
+      const { spawn } = require("node:child_process");
+      process.stdout.write("direct-output");
+      process.stderr.write("direct-error");
+      spawn(
+        process.execPath,
+        ["-e", "process.stdout.write('descendant-output'); process.stderr.write('descendant-error'); setTimeout(() => {}, 1500)"],
+        { stdio: ["ignore", "inherit", "inherit"] },
+      );
+      setTimeout(() => process.exit(0), 20);
+    `);
+    const startedAt = Date.now();
+
+    await expect(runCommand(bin, args, 200)).rejects.toMatchObject({
+      code: 0,
+      killed: true,
+      stdout: expect.stringContaining("descendant-output"),
+      stderr: expect.stringContaining("descendant-error"),
+    });
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
   it("rejects a missing executable with its spawn error code", async () => {
     await expect(runCommand("/nonexistent/herdr-binary", [], 1_000)).rejects.toMatchObject({
       code: "ENOENT",
