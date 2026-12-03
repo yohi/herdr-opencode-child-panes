@@ -5,18 +5,18 @@
 [日本語](README.ja.md)
 
 > [!IMPORTANT]
-> **Pane management moved to the Native TUI plugin (OpenCode 2.3.2 integration is not production ready).** The server-plugin entry (`.`, `setupV2`) is **retired**: it no longer subscribes to events, calls Herdr or attaches panes, and only prints a migration warning. The package exposes a TUI entry (`./tui`), but loading it does not enable pane management. No current authentication profile is both `VERIFIED` and `APPROVED`; do not set `HERDR_CHILD_PANES_AUTH_PROFILE` or use this integration in production. Real product host acceptance has not been performed. See [migration guidance](docs/migration-v2.md#native-tui-plugin-opencode-232). The Install and How It Works sections below describe the retired server entry and are kept for history; do not use them as current setup instructions.
+> **Pane management moved to the Native TUI plugin (OpenCode 2.3.2 integration is not production ready).** The server-plugin entry (`.`, `setupV2`) is **retired**: it no longer subscribes to events, calls Herdr or attaches panes, and only prints a migration warning. The package exposes a TUI entry (`./tui`), but loading it does not enable pane management. No current authentication profile is both `VERIFIED` and `APPROVED`; do not set `HERDR_CHILD_PANES_AUTH_PROFILE` or use this integration in production. Real product host acceptance has not been performed. See [migration guidance](docs/migration-v2.md#native-tui-plugin-opencode-232). The Quick Start, Install, Features, How It Works, Usage, and Configuration sections below describe retired behavior; they are historical and inactive, not current setup or usage instructions.
 
 [![CI](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/ci.yml/badge.svg)](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/ci.yml)
 [![Release](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/release.yml/badge.svg)](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/release.yml)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-An [OpenCode](https://opencode.ai) companion plugin that visualizes accepted child sessions (subagents) as [Herdr](https://github.com/herdrdev/herdr) panes.
+> **Historical overview (inactive):** This package was an [OpenCode](https://opencode.ai) companion plugin that visualized accepted child sessions (subagents) as [Herdr](https://github.com/herdrdev/herdr) panes.
 
-When an OpenCode session running inside a Herdr pane launches a subagent, this plugin detects it from `session.created`, waits for the first real activity, splits the caller pane to the right, and attaches the child session with the V2 CLI's `--server` and `--session` options. Additional child panes stack in the right column. Idle sessions close their panes automatically, but the child session itself keeps running; later work on the same child session can create a new pane attached to that same session. When a child session is deleted, its visualization ends permanently.
+> When an OpenCode session running inside a Herdr pane launched a subagent, the plugin detected it from `session.created`, waited for the first real activity, split the caller pane to the right, and attached the child session with the V2 CLI's `--server` and `--session` options. Additional child panes stacked in the right column. Idle sessions closed their panes automatically, but the child session itself kept running; later work on the same child session could create a new pane attached to that same session. When a child session was deleted, its visualization ended permanently.
 
-## Quick Start
+## Quick Start (historical/inactive)
 
 ### Requirements
 
@@ -25,7 +25,7 @@ When an OpenCode session running inside a Herdr pane launches a subagent, this p
 - OpenCode V2.1.4 or later (v2.x package); use the v1.x package for OpenCode V1
 - The plugin must run inside a Herdr pane that hosts the OpenCode root session
 
-### Install
+### Install (historical/inactive)
 
 1. Register the OpenCode agent with Herdr:
 
@@ -42,7 +42,7 @@ When an OpenCode session running inside a Herdr pane launches a subagent, this p
 
 3. Restart OpenCode. The next time a root session inside a Herdr pane spawns a subagent, the plugin creates and attaches a child pane.
 
-## Features
+## Features (historical/inactive)
 
 - Detects child sessions from OpenCode events, no HTTP API calls required
 - Splits the caller pane and attaches children with the V2 CLI
@@ -54,11 +54,11 @@ When an OpenCode session running inside a Herdr pane launches a subagent, this p
 - Isolates failures so a Herdr CLI error cannot crash OpenCode
 - Compatible with sessions dispatched by OMO without a private dependency on OMO
 
-## How It Works
+## How It Works (historical/inactive)
 
 The plugin consumes OpenCode events through `@opencode/plugin`'s Promise event subscription and drives the Herdr CLI through a thin adapter. It keeps a small registry of child sessions, splits panes when activity starts, closes panes on idle timeout, and can reopen a pane when the same child session resumes work. For the module map, control flow, and design invariants, see [docs/architecture.md](docs/architecture.md).
 
-## Usage
+## Usage (historical/inactive)
 
 Once the plugin is installed, use OpenCode normally inside a Herdr pane. For example, ask the agent to dispatch a subagent:
 
@@ -68,7 +68,7 @@ Use a subagent to summarize README.md.
 
 When the subagent starts, a new pane appears to the right and runs `opencode <directory> --server <server-url> --session <child-session-id>` on OpenCode V2.1.4+. The main pane keeps focus. If the subagent goes idle, its pane closes, but the session itself keeps running. If the same subagent resumes work, the plugin creates a fresh pane attached to the same session. When the subagent is deleted, its visualization ends permanently.
 
-## Configuration
+## Configuration (historical/inactive)
 
 Configuration is read from environment variables. Invalid values fall back to defaults instead of throwing.
 
