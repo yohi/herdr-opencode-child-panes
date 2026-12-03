@@ -229,12 +229,16 @@ export function createGuardedAdapters(input: {
     const observedAfter = Date.now();
     const routeSessionId = await waitForChildRouteSessionId(paneId, observedAfter);
     if (routeSessionId !== sessionId) return false;
-    runtime.retire(paneId);
     const result = await runtime.guarded.executeRollbackClose(
       { kind: "close", paneId, generation },
       attached.split,
+      async () => {
+        if (!(await runtime.owner.validate(generation))) return false;
+        return (await runtime.childRouteSessionId(paneId)) === sessionId;
+      },
     );
     if (result.status !== "applied") return false;
+    runtime.retire(paneId);
     attachedSplits.delete(paneId);
     input.registry.releasePaneCapacity(paneId);
     return true;

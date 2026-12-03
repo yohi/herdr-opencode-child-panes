@@ -8,9 +8,10 @@ import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 import { createPassiveManagement } from "./passive-attach.js";
 import { createPassiveStorageChannel } from "./passive-channel.js";
 import {
+  type ChildStatusPublishOutcome,
   type PassiveSessionInput,
   publishChildCompletion,
-  publishChildStatus,
+  publishChildStatusOutcome,
   showExistingPassiveSession,
 } from "./passive-existing.js";
 import { decodePassiveTarget } from "./passive-target.js";
@@ -316,23 +317,23 @@ async function setupPassiveChild(
   let attached = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> = Promise.resolve();
-  let heartbeat: Promise<boolean> | undefined;
+  let heartbeat: Promise<ChildStatusPublishOutcome> | undefined;
 
   const run = async () => {
     const result = await showExistingPassiveSession(attachInput);
     if (disposed || result.status !== "attached") return;
     attached = true;
     if (!(await publishChildCompletion(result, channel.writeCompletion))) return;
-    const beat = (): Promise<boolean> => {
-      if (disposed) return Promise.resolve(false);
+    const beat = (): Promise<ChildStatusPublishOutcome> => {
+      if (disposed) return Promise.resolve("cleared");
       if (heartbeat) return heartbeat;
-      const attempt = publishChildStatus(result, statusInput, channel.writeStatus).then(
-        (published) => {
-          if (!published && timer !== undefined) {
+      const attempt = publishChildStatusOutcome(result, statusInput, channel.writeStatus).then(
+        (outcome) => {
+          if ((outcome === "cleared" || outcome === "failed") && timer !== undefined) {
             clearInterval(timer);
             timer = undefined;
           }
-          return published;
+          return outcome;
         },
       );
       heartbeat = attempt;
@@ -346,7 +347,8 @@ async function setupPassiveChild(
       );
       return attempt;
     };
-    if (!(await beat()) || disposed) return;
+    const firstPulse = await beat();
+    if ((firstPulse !== "active" && firstPulse !== "route-only") || disposed) return;
     timer = setInterval(() => void beat(), deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
   };
   running = run().catch(() => undefined);

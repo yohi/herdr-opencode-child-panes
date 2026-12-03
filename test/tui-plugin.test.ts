@@ -677,7 +677,29 @@ describe("Passive child Native TUI wiring", () => {
     expect(await runtime.childEvidence("child-pane")).toBeUndefined();
   });
 
-  it("does not start a heartbeat after the first status publication fails", async () => {
+  it("continues publishing route hints after child-session evidence disappears", async () => {
+    const { h, runtime, target, cleanup } = await attachChild({ heartbeatMs: 50 });
+    await vi.waitFor(async () => expect(await runtime.confirmLaunch(target.launchId)).toBe(true));
+    await vi.waitFor(async () =>
+      expect((await runtime.childEvidence(target.pane.paneId))?.valid).toBe(true),
+    );
+
+    h.sessions.delete("child");
+    const beforeRouteOnly = h.statusWriteCount();
+    await vi.waitFor(() => expect(h.statusWriteCount()).toBeGreaterThan(beforeRouteOnly));
+
+    const observedAfter = Date.now();
+    const afterFirstRouteOnly = h.statusWriteCount();
+    await vi.waitFor(() => expect(h.statusWriteCount()).toBeGreaterThan(afterFirstRouteOnly), {
+      interval: 1,
+      timeout: 1_000,
+    });
+
+    expect(await runtime.childRouteSessionId(target.pane.paneId, observedAfter)).toBe("child");
+    await cleanup?.();
+  });
+
+  it("continues heartbeats when active status falls back to a route hint", async () => {
     const { h, runtime, target, cleanup } = await attachChild({
       failInitialStatusWrite: true,
       heartbeatMs: 200,
@@ -688,10 +710,14 @@ describe("Passive child Native TUI wiring", () => {
     });
     expect(h.statusWriteCount()).toBe(2);
 
-    await new Promise((resolve) => setTimeout(resolve, 250));
-
-    expect(h.statusWriteCount()).toBe(2);
-    expect(await runtime.childEvidence(target.pane.paneId)).toBeUndefined();
+    await vi.waitFor(() => expect(h.statusWriteCount()).toBeGreaterThan(2), {
+      interval: 1,
+      timeout: 1_000,
+    });
+    await vi.waitFor(async () => expect(await runtime.confirmLaunch(target.launchId)).toBe(true));
+    await vi.waitFor(async () =>
+      expect((await runtime.childEvidence(target.pane.paneId))?.valid).toBe(true),
+    );
     await cleanup?.();
   });
 

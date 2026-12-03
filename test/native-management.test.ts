@@ -66,6 +66,7 @@ async function world(
   addSession("stranger", "other-root", 6);
 
   const stores = new Map<string, object>();
+  let statusWriteCount = 0;
   const storage = {
     store<Value extends object>(key: string, o: { initial: Value }) {
       if (!stores.has(key)) stores.set(key, structuredClone(o.initial));
@@ -73,6 +74,7 @@ async function world(
       return [
         state,
         async (update: (draft: Value) => void) => {
+          if (key.endsWith("-status")) statusWriteCount += 1;
           update(state);
         },
       ] as const;
@@ -100,6 +102,14 @@ async function world(
   });
   let releaseClose: (() => void) | undefined;
   let stallNextClose = options.stallClose ?? false;
+  let nextPaneReadGate:
+    | {
+        readonly started: Promise<void>;
+        readonly held: Promise<void>;
+        readonly notifyStarted: () => void;
+        readonly release: () => void;
+      }
+    | undefined;
   let paneCounter = 0;
   const commands: string[] = [];
 
@@ -171,6 +181,12 @@ async function world(
     runner: async (_path, args) => {
       calls.push({ op: `${args[0]} ${args[1]}`, args: [...args] });
       if (args[1] === "get") {
+        const gate = nextPaneReadGate;
+        if (gate) {
+          nextPaneReadGate = undefined;
+          gate.notifyStarted();
+          await gate.held;
+        }
         const pane = panes.get(args[2] ?? "");
         if (!pane)
           throw Object.assign(new Error("missing"), {
@@ -280,6 +296,18 @@ async function world(
   const active = (id: string) => emit("session.execution.started", { sessionID: id });
   const idle = (id: string) => emit("session.status", { sessionID: id, status: { type: "idle" } });
   const mutations = (op: string) => calls.filter((call) => call.op === op);
+  const blockNextPaneRead = () => {
+    let notifyStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    nextPaneReadGate = { started, held, notifyStarted, release };
+    return { started, release };
+  };
 
   return {
     rootId,
@@ -305,6 +333,8 @@ async function world(
     releaseClose() {
       releaseClose?.();
     },
+    blockNextPaneRead,
+    statusWriteCount: () => statusWriteCount,
     startRoot,
     emit,
     created,
@@ -816,6 +846,70 @@ describe("Guarded adapters", () => {
     expect(registry.paneCapacityCount()).toBe(1);
     expect(registry.reservePaneCapacity("child-b", 1)).toBe(false);
   });
+
+  it("does not close a deleted pane when its route changes during Guard validation", async () => {
+    const { w, registry, runtime, herdrClient, attachLauncher, closeDeletedPane } = await adapters({
+      heartbeatMs: 2_000,
+      maxPanes: 1,
+    });
+    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
+    expect(
+      await attachLauncher.attach({
+        paneId: pane,
+        sessionId: "child",
+        serverUrl: new URL("http://127.0.0.1:3000/"),
+        directory: "/work",
+      }),
+    ).toBe(true);
+    const childView = w.childViews.get(pane);
+    if (!childView) throw new Error("child view unavailable");
+
+    w.sessions.delete("child");
+    const originalClose = runtime.guarded.executeRollbackClose.bind(runtime.guarded);
+    let paneReadGate: ReturnType<typeof w.blockNextPaneRead> | undefined;
+    vi.spyOn(runtime.guarded, "executeRollbackClose").mockImplementationOnce((...args) => {
+      paneReadGate = w.blockNextPaneRead();
+      return originalClose(...args);
+    });
+
+    const closing = closeDeletedPane(pane, "child");
+    try {
+      await vi.waitFor(() => expect(paneReadGate).toBeDefined(), { timeout: 4_000 });
+      if (!paneReadGate) throw new Error("Guard pane read gate unavailable");
+      await paneReadGate.started;
+      const previousStatusWrites = w.statusWriteCount();
+      childView.setRoute({ type: "session", sessionID: "child-b" });
+      await vi.waitFor(() => expect(w.statusWriteCount()).toBeGreaterThan(previousStatusWrites), {
+        interval: 10,
+        timeout: 4_000,
+      });
+      paneReadGate.release();
+
+      expect(await closing).toBe(false);
+      expect(w.panes.has(pane)).toBe(true);
+      expect(w.mutations("pane close")).toHaveLength(0);
+      expect(registry.paneCapacityCount()).toBe(1);
+      expect(registry.reservePaneCapacity("child-b", 1)).toBe(false);
+      expect(await runtime.childRouteSessionId(pane)).toBe("child-b");
+
+      const beforeReturnRoute = w.statusWriteCount();
+      childView.setRoute({ type: "session", sessionID: "child" });
+      const retry = closeDeletedPane(pane, "child");
+      await vi.waitFor(() => expect(w.statusWriteCount()).toBeGreaterThan(beforeReturnRoute), {
+        interval: 10,
+        timeout: 4_000,
+      });
+      expect(await retry).toBe(true);
+      expect(w.panes.has(pane)).toBe(false);
+      expect(w.mutations("pane close")).toHaveLength(1);
+      expect(registry.paneCapacityCount()).toBe(0);
+    } finally {
+      paneReadGate?.release();
+    }
+  }, 15_000);
 
   it("does not leave launch authority after the first Root evidence pulse fails", async () => {
     const { runtime } = await adapters();

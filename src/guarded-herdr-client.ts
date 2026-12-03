@@ -117,6 +117,7 @@ type RollbackSplitProof = {
   readonly split: MutationResult<TypedMutationEvidence>;
   readonly snapshot: string;
   readonly pane: Pick<ChildEvidence, "terminalId" | "workspaceId" | "tabId">;
+  readonly beforeDispatch?: () => Promise<boolean>;
 };
 
 export function createTargetGuardedHerdrClient(deps: {
@@ -294,7 +295,10 @@ export function createTargetGuardedHerdrClient(deps: {
     executeRollbackClose(
       input: { readonly kind: "close"; readonly paneId: string; readonly generation: string },
       split: MutationResult<TypedMutationEvidence>,
+      beforeDispatch?: () => Promise<boolean>,
     ): Promise<MutationResult<TypedMutationEvidence>> {
+      if (beforeDispatch !== undefined && typeof beforeDispatch !== "function")
+        return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
       // Reject a runtime accessor before it can return different operations at
       // the check and capture boundaries.
       if (!input || typeof input !== "object") {
@@ -315,7 +319,7 @@ export function createTargetGuardedHerdrClient(deps: {
         return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
       const rollback = verifiedRollbackSplit(split, request.paneId);
       if (!rollback) return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
-      rollbackRequests.set(request, rollback);
+      rollbackRequests.set(request, beforeDispatch ? { ...rollback, beforeDispatch } : rollback);
       return this.execute(request);
     },
     execute(
@@ -396,6 +400,24 @@ export function createTargetGuardedHerdrClient(deps: {
               (proof && proof.expiresAt <= Date.now())
             )
               return { status: "rejected", reason: "precondition-lost" };
+            if (rollback?.beforeDispatch) {
+              let allowed = false;
+              try {
+                allowed = await rollback.beforeDispatch();
+              } catch {
+                /* An unavailable final observation is a known no-dispatch rejection. */
+              }
+              if (
+                !allowed ||
+                stopping ||
+                !deps.owner.isAccepting() ||
+                !rollbackSplitStillValid(rollback, captured.paneId) ||
+                (proof && proof.expiresAt <= Date.now())
+              ) {
+                settled = true;
+                return { status: "rejected", reason: "precondition-lost" };
+              }
+            }
             if (
               authority &&
               !consumeStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile)

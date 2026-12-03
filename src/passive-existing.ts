@@ -61,6 +61,8 @@ export interface ChildStatus {
 const confirmedResults = new WeakMap<object, string>();
 const statusUpdates = new WeakMap<object, Promise<void>>();
 
+export type ChildStatusPublishOutcome = "active" | "route-only" | "cleared" | "failed";
+
 /** Only an unmodified local result from successful post-navigation checks can be published. */
 export function createChildCompletion(result: PassiveSessionResult): ChildCompletion | undefined {
   try {
@@ -237,6 +239,15 @@ export function publishChildStatus(
   supplied: PassiveSessionInput,
   write: (status: ChildStatus | undefined) => Promise<void>,
 ): Promise<boolean> {
+  return publishChildStatusOutcome(result, supplied, write).then((outcome) => outcome === "active");
+}
+
+/** Distinguishes an observed route hint from an active child-evidence pulse. */
+export function publishChildStatusOutcome(
+  result: PassiveSessionResult,
+  supplied: PassiveSessionInput,
+  write: (status: ChildStatus | undefined) => Promise<void>,
+): Promise<ChildStatusPublishOutcome> {
   const previous = statusUpdates.get(result) ?? Promise.resolve();
   const update = previous.then(() => publishChildStatusNow(result, supplied, write));
   statusUpdates.set(
@@ -253,7 +264,7 @@ async function publishChildStatusNow(
   result: PassiveSessionResult,
   supplied: PassiveSessionInput,
   write: (status: ChildStatus | undefined) => Promise<void>,
-): Promise<boolean> {
+): Promise<ChildStatusPublishOutcome> {
   let routeTarget: PassiveTarget | undefined;
   let routeInput: PassiveSessionInput | undefined;
   let allowRouteHint = false;
@@ -287,7 +298,7 @@ async function publishChildStatusNow(
       observedAt,
       expiresAt: observedAt + 5_000,
     });
-    return true;
+    return "active";
   } catch {
     try {
       const current = allowRouteHint ? routeInput?.router.current() : undefined;
@@ -305,13 +316,13 @@ async function publishChildStatusNow(
           observedAt,
           expiresAt: observedAt + 5_000,
         });
-      } else {
-        await write(undefined);
+        return "route-only";
       }
+      await write(undefined);
+      return "cleared";
     } catch {
-      /* TTL still bounds stale notification. */
+      return "failed";
     }
-    return false;
   }
 }
 

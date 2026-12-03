@@ -795,6 +795,51 @@ describe.skipIf(process.platform !== "linux")(
         expect(runner.mock.calls.filter((call) => call[1][1] === "split")).toHaveLength(0);
       });
     });
+    it("does not dispatch rollback close when shutdown starts during final validation", async () => {
+      await withOwner("target-rollback-stop-", async ({ owner }) => {
+        let closeDispatches = 0;
+        const runner = vi.fn<Runner>(async (_path, args) => {
+          if (args[1] === "get")
+            return JSON.stringify({
+              result: { pane: args[2] === "root-pane" ? rootPane : childPane },
+            });
+          if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+          if (args[1] === "close") {
+            closeDispatches += 1;
+            return JSON.stringify({ result: { type: "ok" } });
+          }
+          throw new Error("unexpected");
+        });
+        const guard = createGuard(owner, runner);
+        const split = await guard.execute(splitInput(owner));
+        expect(split.status).toBe("applied");
+
+        let releaseValidation!: () => void;
+        const validationHeld = new Promise<void>((resolve) => {
+          releaseValidation = resolve;
+        });
+        let notifyValidationStarted!: () => void;
+        const validationStarted = new Promise<void>((resolve) => {
+          notifyValidationStarted = resolve;
+        });
+        const rollback = guard.executeRollbackClose(
+          { kind: "close", paneId: "child", generation: owner.generation },
+          split,
+          async () => {
+            notifyValidationStarted();
+            await validationHeld;
+            return true;
+          },
+        );
+        await validationStarted;
+        const shutdown = guard.shutdown();
+        releaseValidation();
+
+        expect((await rollback).status).toBe("rejected");
+        expect(closeDispatches).toBe(0);
+        await shutdown;
+      });
+    });
     it("does not release the owner while a queued request is still in preflight", async () => {
       await withOwner("target-owner-preflight-", async ({ owner }) => {
         const bridge = createDeferredBridge();
