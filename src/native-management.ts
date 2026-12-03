@@ -208,7 +208,6 @@ export function createGuardedAdapters(input: {
   async function closeDeletedPane(paneId: string, sessionId: string): Promise<boolean> {
     const attached = attachedSplits.get(paneId);
     if (!attached || attached.sessionId !== sessionId) return false;
-    if ((await runtime.childRouteSessionId(paneId)) !== sessionId) return false;
     try {
       await input.client.session.get(
         { sessionID: sessionId },
@@ -224,7 +223,12 @@ export function createGuardedAdapters(input: {
       )
         return false;
     }
-    if ((await runtime.childRouteSessionId(paneId)) !== sessionId) return false;
+    // A pre-deletion pulse may still name this session after the child TUI has
+    // navigated elsewhere. Only a route heartbeat observed after the missing
+    // session check can authorize deletion cleanup.
+    const observedAfter = Date.now();
+    const routeSessionId = await waitForChildRouteSessionId(paneId, observedAfter);
+    if (routeSessionId !== sessionId) return false;
     runtime.retire(paneId);
     const result = await runtime.guarded.executeRollbackClose(
       { kind: "close", paneId, generation },
@@ -237,6 +241,21 @@ export function createGuardedAdapters(input: {
   }
 
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  async function waitForChildRouteSessionId(
+    paneId: string,
+    observedAfter: number,
+  ): Promise<string | undefined> {
+    const deadline = observedAfter + OPEN_CODE_READ_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const routeSessionId = await runtime.childRouteSessionId(paneId, observedAfter);
+      if (routeSessionId !== undefined) return routeSessionId;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(50, remaining));
+    }
+    return undefined;
+  }
 
   const attachLauncher: AttachLauncher = {
     async attach({ paneId, sessionId }) {

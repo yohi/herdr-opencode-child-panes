@@ -34,8 +34,8 @@ export interface RootRuntime {
   confirmLaunch(launchId: string): Promise<boolean>;
   /** Continuously revalidated child attribution for a pane this Root launched. */
   childEvidence(paneId: string): Promise<ChildEvidence | undefined>;
-  /** Short-lived current-route observation; deletion cleanup requires it to match the attached session. */
-  childRouteSessionId(paneId: string): Promise<string | undefined>;
+  /** Short-lived route observation, optionally requiring a pulse newer than a caller's cutoff. */
+  childRouteSessionId(paneId: string, observedAfter?: number): Promise<string | undefined>;
   /** Stops pulses and revokes a pane's launch and startup authority; the pane is left untouched. */
   retire(paneId: string): void;
 }
@@ -128,10 +128,13 @@ export function createRootRuntime(input: {
     return registry.childEvidence(paneId, channel(launchId).readStatus, observations(target));
   }
 
-  async function childRouteSessionId(paneId: string): Promise<string | undefined> {
+  async function childRouteSessionId(
+    paneId: string,
+    observedAfter?: number,
+  ): Promise<string | undefined> {
     const launchId = launchByPane.get(paneId);
     if (!launchId || !targets.has(launchId)) return;
-    return registry.childRouteSessionId(paneId, channel(launchId).readStatus);
+    return registry.childRouteSessionId(paneId, channel(launchId).readStatus, observedAfter);
   }
 
   const guarded = createTargetGuardedHerdrClient({

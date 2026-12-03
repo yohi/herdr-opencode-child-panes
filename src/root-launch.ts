@@ -266,8 +266,10 @@ export function createRootLaunchRegistry(owner: Owner) {
     async childRouteSessionId(
       paneId: string,
       readStatus: () => Promise<unknown>,
+      observedAfter?: number,
     ): Promise<string | undefined> {
       try {
+        if (observedAfter !== undefined && !Number.isFinite(observedAfter)) return;
         const matches = [...records.values()].filter(
           (record) => record.pane.paneId === paneId && confirmed.has(record.launchId),
         );
@@ -290,6 +292,7 @@ export function createRootLaunchRegistry(owner: Owner) {
           JSON.stringify(item.target) !== JSON.stringify(record) ||
           typeof item.observedAt !== "number" ||
           !Number.isFinite(item.observedAt) ||
+          (observedAfter !== undefined && item.observedAt <= observedAfter) ||
           typeof item.expiresAt !== "number" ||
           !Number.isFinite(item.expiresAt) ||
           item.observedAt < record.issuedAt ||

@@ -784,9 +784,10 @@ describe("Guarded adapters", () => {
     expect(registry.reservePaneCapacity("child-b", 1)).toBe(true);
   });
 
-  it("closes a deleted attached pane when route and missing-session evidence agree", async () => {
+  it("keeps a deleted attached pane open when its route hint is stale", async () => {
     const { w, registry, runtime, herdrClient, attachLauncher, closeDeletedPane } = await adapters({
       heartbeatMs: 2_000,
+      maxPanes: 1,
     });
     expect(registry.reservePaneCapacity("child", 1)).toBe(true);
     const pane = await herdrClient.splitPane(right);
@@ -802,11 +803,18 @@ describe("Guarded adapters", () => {
     ).toBe(true);
     expect(await runtime.childRouteSessionId(pane)).toBe("child");
 
+    const childView = w.childViews.get(pane);
+    if (!childView) throw new Error("child view unavailable");
+    childView.setRoute({ type: "session", sessionID: "child-b" });
     w.sessions.delete("child");
+    // The next child heartbeat has not run, so the persisted route hint is stale.
     expect(await runtime.childRouteSessionId(pane)).toBe("child");
-    expect(await closeDeletedPane(pane, "child")).toBe(true);
-    expect(w.panes.has(pane)).toBe(false);
-    expect(registry.paneCapacityCount()).toBe(0);
+    expect(await closeDeletedPane(pane, "child")).toBe(false);
+    expect(await runtime.childRouteSessionId(pane)).toBe("child-b");
+    expect(w.panes.has(pane)).toBe(true);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    expect(registry.paneCapacityCount()).toBe(1);
+    expect(registry.reservePaneCapacity("child-b", 1)).toBe(false);
   });
 
   it("does not leave launch authority after the first Root evidence pulse fails", async () => {
