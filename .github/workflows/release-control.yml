@@ -1,3 +1,4 @@
+# Keep the guarded workflow on a distinct path from historical release.yml refs.
 name: Release
 
 on:

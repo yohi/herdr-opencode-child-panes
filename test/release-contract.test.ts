@@ -1,13 +1,21 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as releaseApproval from "../scripts/release-approval.mjs";
 
 const sourceScript = join(process.cwd(), "scripts", "release-approval.mjs");
-const releaseWorkflow = readFileSync(".github/workflows/release.yml", "utf8");
+const releaseWorkflow = readFileSync(".github/workflows/release-control.yml", "utf8");
 const verifyReleaseArtifact = (
   releaseApproval as unknown as {
     verifyReleaseArtifact?: (
@@ -66,6 +74,11 @@ function runReleaseApproval(
 }
 
 describe("release control contract", () => {
+  it("places guarded release controls at a distinct workflow path", () => {
+    expect(existsSync(".github/workflows/release-control.yml")).toBe(true);
+    expect(existsSync(".github/workflows/release.yml")).toBe(false);
+  });
+
   it("verifies and reuses one accepted tarball before any release or publish side effect", () => {
     const artifactVerificationIndex = releaseWorkflow.indexOf(
       "node scripts/release-approval.mjs --verify-artifact",
