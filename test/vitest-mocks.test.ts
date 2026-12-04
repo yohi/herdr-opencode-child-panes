@@ -37,12 +37,18 @@ describe("shared Vitest mock factories", () => {
     expect(createMock).toBeTypeOf("function");
     if (!createMock) return;
 
-    const userInfo = vi.fn(() => ({ homedir: "/original-home" }) as unknown as NodeJS.UserInfo);
+    const userInfo = vi.fn(
+      () =>
+        ({ homedir: "/original-home", username: "original-user" }) as unknown as NodeJS.UserInfo,
+    );
     const platform = vi.fn(() => "linux");
     const actual = { userInfo, platform } as unknown as typeof import("node:os");
     const mock = await createMock(async <T>() => actual as T, { home: "/fixture-home" });
 
-    expect(mock.userInfo().homedir).toBe("/fixture-home");
+    expect(mock.userInfo()).toMatchObject({
+      homedir: "/fixture-home",
+      username: "original-user",
+    });
     expect(mock.platform).toBe(platform);
   });
 });
