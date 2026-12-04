@@ -687,10 +687,10 @@ describe("Native management opt-in and profile gating", () => {
     expect(w.listeners.size).toBe(0);
   });
 
-  it("keeps the unverified product profile inert: no subscription and no Herdr mutation", async () => {
+  it("keeps Owner-approved Candidate A inert until technical verification is complete", async () => {
     const w = await world();
     await w.startRoot(
-      { authObservation: undefined },
+      { authObservation: fixtureObservation },
       { HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service" },
     );
     await settle(200);

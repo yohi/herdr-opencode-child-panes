@@ -16,13 +16,13 @@ export interface AuthPolicy {
 const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
   "candidate-a-local-service": Object.freeze({
     verification: "UNVERIFIED",
-    adoption: "NOT_APPROVED",
+    adoption: "APPROVED",
     opencodeVersion: "2.3.2",
     herdrVersion: "0.9.4",
     protocolVersion: 22,
     credentialRequired: true,
     defaultEnabled: false,
-    evidence: "candidate-a-product-integration-incomplete",
+    evidence: "task-5-candidate-a-verification-pending",
   }),
   "socket-password": Object.freeze({
     verification: "REJECTED",

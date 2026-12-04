@@ -1,65 +1,27 @@
 # Architecture
 
-This document explains how `herdr-opencode-child-panes` works at a high level. For exact state machines, transition rules, and invariants, see [SPEC.md](../SPEC.md).
+This page describes the V2 Native TUI design. The implementation is not production-ready: Candidate A is Owner-approved but technically `UNVERIFIED`, pane management requires both verification and explicit opt-in, and formal host acceptance is blocked. See the [migration guide](migration-v2.md) and [acceptance record](superpowers/evidence/2026-11-25-opencode-v2.3.2-feasibility.md).
 
-## What the plugin does
+## Current entry points
 
-`herdr-opencode-child-panes` is an OpenCode companion plugin that visualizes accepted child sessions (subagents) as Herdr panes. When an OpenCode root session running inside a Herdr pane dispatches a subagent, the plugin creates a new pane next to the root session and runs `opencode attach` inside it. When the child becomes idle, its pane is closed, but the OpenCode child session itself keeps running. If that same child resumes work later, the plugin can open a fresh pane attached to the same session. When the child is deleted, visualization ends permanently.
+- The package's `./tui` export is the Native TUI entry for the fixed OpenCode `2.3.2` / Herdr `0.9.4` evaluation profile.
+- The package's `.` / `setupV2` server-plugin entry is retired. It does not subscribe to events or mutate Herdr; it only prints a migration warning.
+- Loading the TUI entry alone does not enable pane management. The profile must be explicitly selected, catalogued as both `VERIFIED` and `APPROVED`, and match runtime authentication evidence. Candidate A is currently `UNVERIFIED`, so no profile passes the gate.
 
-## How it fits into Herdr + OpenCode
+## Root and Child roles
 
-The plugin relies on two external systems:
+A Root TUI identifies its Herdr pane and OpenCode root session, acquires exclusive ownership, and filters public TUI events to its owned descendants. Root management is opt-in and disabled in the current catalog. A Child TUI is passive for its entire lifetime: it cannot acquire a Root owner or recursively manage more panes.
 
-- **Herdr** provides the pane layout. The plugin reads the current layout and issues `split`, `resize`, `run`, and `close` commands through the `herdr` CLI.
-- **OpenCode** provides session events. The plugin subscribes to `@opencode-ai/plugin` hooks such as `session.created`, `session.status`, `session.idle`, `session.deleted`, `message.updated`, and `message.part.updated`.
+When enabled for a verified profile, a Root may request a guarded split and launch the packaged child launcher with a non-secret handoff. The launcher revalidates Root evidence and discovers the registered local service. The Child validates the target, connects to that service, and uses the public router to navigate to the existing session. It does not pass `--session`, create a session, or fall back to the retired server-plugin attach route. Completion is accepted only after Root correlation and fresh Child evidence.
 
-The plugin only acts when it can identify a root OpenCode session hosted by the current Herdr pane. It does not call the OpenCode HTTP API or inspect panes outside its own `HERDR_PANE_ID`.
+## Ownership and mutation boundary
 
-## Module map and responsibilities
+Herdr mutations are serialized and pass through the owner-generation and pane-identity guard. Operations are revalidated around each call. Herdr does not provide an atomic operation-time identity precondition, so an unknown mutation result is not blindly retried; unresolved panes remain quarantined and count against capacity. The current layout contract allows guarded split/run/close only; resize is denied. A Recovery Marker is retained when shutdown cannot authoritatively establish that no managed pane remains.
 
-| Module | Responsibility |
-| --- | --- |
-| `src/index.ts` | Plugin entry point. Validates `HERDR_ENV` and `HERDR_PANE_ID`, then wires dependencies. |
-| `src/config.ts` | Parses environment variables into typed configuration. Invalid values fall back to defaults. |
-| `src/child-session.ts` / `src/child-session-registry.ts` | Tracks child-session states, transitions, and close metadata (`closeReason`, `reopenRequested`). |
-| `src/root-session-resolver.ts` | Resolves the OpenCode root session for the current Herdr pane, with a short TTL cache. |
-| `src/ownership-resolver.ts` | Decides whether a new session belongs to the tracked root session. |
-| `src/event-resolver.ts` | Extracts session IDs from OpenCode events. |
-| `src/shell-quote.ts` | Shell-quotes commands passed to `herdr pane run`. |
-| `src/attach-launcher.ts` | Builds and runs `opencode attach`, removing credentials from logs. |
-| `src/herdr-client.ts` | Adapter for the Herdr CLI. |
-| `src/pane-orchestrator.ts` | Drives split/attach, idle cleanup, retries, capacity limits, and reopen handoff. |
-| `src/async-queue.ts` | Serializes Herdr mutations so concurrent events do not interleave. |
+OpenCode reads use the public TUI client for server/session identity and routing; the plugin is not intended to create, delete, interrupt, prompt, or update OpenCode sessions. Candidate A currently places service credentials in the passive Child TUI startup environment. Dummy values remained visible in Linux `/proc/<pid>/environ` after live-environment scrubbing, and a historical OpenCode log canary match remains unresolved. This blocks technical verification; the credential path is not a production-safe boundary.
 
-`src/direction-policy.ts` still exists for backward compatibility but is not used by the fixed child-pane layout.
+## Scope and status
 
-## Control flow overview
+The intended profile is Linux, same host, same OS user, and a registered local OpenCode service. On a shared service, multiple TUI instances may receive events from multiple roots, so ancestry and owner checks are essential; formal shared-root host acceptance remains incomplete. Remote, standalone, unauthenticated, cross-user, and other-platform deployments are unsupported.
 
-1. A `session.created` event arrives. The plugin resolves the parent and, if it belongs to the root session, registers the child as `waiting_activity`.
-2. The first real activity event (`message.updated`, `message.part.updated`, or `message.part.delta`) arrives.
-3. The pane orchestrator claims the session (`spawning`), reserves capacity, and enqueues a split/attach operation.
-4. `src/async-queue.ts` serializes the mutation. `src/herdr-client.ts` splits the caller pane to the right and runs `opencode attach <session-id>` in the new pane.
-5. Activity stops and an idle event arrives. The orchestrator transitions the session to `idle_pending` and schedules a close after the configured grace period. (If idle arrives while still `spawning`, deferred close is scheduled upon attach; active status clears this deferred close, while message activity preserves it.)
-6. Active status during the grace period cancels the timer and returns the session to `attached`. Meaningful activity preserves the existing scheduled close.
-7. If the grace period expires, the pane is closed and the session becomes `reopenable`. The same OpenCode child session can later resume work and be visualized again.
-8. `session.deleted` permanently terminates visualization and ends in terminal `closed`.
-
-### Idle close and later work on the same session
-
-- An idle cleanup closes only the managed pane; the underlying OpenCode child session is unaffected.
-- A work signal (active status or meaningful activity) received while the idle close is running records `reopenRequested=true`. When the close finishes, the orchestrator transitions the session to `reopenable` and immediately enqueues a reopen spawn for the same `sessionId`.
-- The reopen spawn is pushed onto the same `AsyncQueue` that handled the close. The close task does not await the reopen task; the queue order guarantees the successor reopen runs after the close settles without creating a self-deadlock.
-- A later idle signal while the idle close is running clears `reopenRequested`, so the close finishes into `reopenable` with no immediate reopen.
-- `session.deleted` while an idle close is running promotes the close to a permanent delete close. The session ends in `closed`, not `reopenable`.
-
-## Permanent deletion
-
-`session.deleted` is an irreversible boundary:
-
-- A registered session moves through `closing` to terminal `closed`.
-- A `reopenable` session moves through `closing` to terminal `closed`; it cannot be reopened.
-- A session deleted while its ownership resolution is still pending is tombstoned until orchestrator disposal so the resolver outcome can never register or spawn a pane for it, and late work or duplicate `session.created` events cannot resurrect it.
-
-## Relationship to OMO
-
-This plugin serves the same use case as OMO's pane visualization: running multiple agent sessions side by side inside a Herdr layout. Sessions dispatched by OMO appear as ordinary OpenCode child sessions, so they are compatible with this plugin. There is no private dependency on OMO. At runtime the plugin consumes only public OpenCode plugin hooks and the public Herdr CLI.
+The supported lifecycle design covers activity-triggered child panes, bounded capacity, idle close, same-session reopen, deletion tombstones, passive child viewers, and guarded cleanup. These code paths have fixture/unit coverage and partial isolated runtime observations, but fixture overrides are not product verification. AC-01–AC-13 statuses and the host-testing boundary are recorded in the existing acceptance record.

@@ -1,14 +1,14 @@
 # herdr-opencode-child-panes
 
-> **Version policy:** package **v2.x** targets OpenCode **2.1.4+**; package **v1.x** targets OpenCode **V1**. OpenCode 2.0.x is not supported by v2.x. V2 host and Herdr integration acceptance is pending; do not upgrade production installations until verified. See [V2 migration notes](docs/migration-v2.md).
+> **Version policy:** package **v1.x** is maintained on the V1 support branch. The v2.x integration is being evaluated only against OpenCode **2.3.2** and Herdr **0.9.4**; broader OpenCode 2.1.4+ compatibility is not established. Product acceptance is incomplete; do not upgrade production installations. See [V2 migration notes](docs/migration-v2.md).
 
 [日本語](README.ja.md)
 
 > [!IMPORTANT]
-> **Pane management moved to the Native TUI plugin (OpenCode 2.3.2 integration is not production ready).** The server-plugin entry (`.`, `setupV2`) is **retired**: it no longer subscribes to events, calls Herdr or attaches panes, and only prints a migration warning. The package exposes a TUI entry (`./tui`), but loading it does not enable pane management. No current authentication profile is both `VERIFIED` and `APPROVED`; do not set `HERDR_CHILD_PANES_AUTH_PROFILE` or use this integration in production. Real product host acceptance has not been performed. See [migration guidance](docs/migration-v2.md#native-tui-plugin-opencode-232). The Quick Start, Install, Features, How It Works, Usage, and Configuration sections below describe retired behavior; they are historical and inactive, not current setup or usage instructions.
+> **Pane management moved to the Native TUI plugin (not production ready).** The server-plugin entry (`.`, `setupV2`) is **retired**: it no longer subscribes to events, calls Herdr or attaches panes, and only prints a migration warning. The package exposes a TUI entry (`./tui`), but loading it does not enable pane management. Candidate A adoption is Owner-approved, but its technical verification remains `UNVERIFIED`; the runtime requires both `VERIFIED` and `APPROVED`, so management stays disabled even with explicit opt-in. Do not set `HERDR_CHILD_PANES_AUTH_PROFILE` or use this integration in production. Real product host acceptance has not been completed. See [migration guidance](docs/migration-v2.md#native-tui-plugin-opencode-232). The Quick Start, Install, Features, How It Works, Usage, and Configuration sections below describe retired behavior; they are historical and inactive, not current setup or usage instructions.
 
 [![CI](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/ci.yml/badge.svg)](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/ci.yml)
-[![Release](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/release.yml/badge.svg)](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/release.yml)
+[![Release](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/release-control.yml/badge.svg)](https://github.com/yohi/herdr-opencode-child-panes/actions/workflows/release-control.yml)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
