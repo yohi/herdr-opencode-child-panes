@@ -1,5 +1,66 @@
 # Changelog
 
+## [2.1.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.0.0...v2.1.0) (2026-12-04)
+
+
+### Features
+
+* Child帰属証拠と一回限り起動権限を追加 ([fcfde72](https://github.com/yohi/herdr-opencode-child-panes/commit/fcfde72d807978d6a7478e45b03ac43b3a6901f8))
+* establish OpenCode 2.3.2 TUI plugin contract ([774d0b7](https://github.com/yohi/herdr-opencode-child-panes/commit/774d0b743001d65053ecd0d100f349a5e66195da))
+* Herdr操作の対象別権限を検証 ([5fee922](https://github.com/yohi/herdr-opencode-child-panes/commit/5fee922e66ed6b78aac30d9da60a14ba5858ce04))
+* Herdr操作結果を型付きで分類 ([ab4e7bf](https://github.com/yohi/herdr-opencode-child-panes/commit/ab4e7bf06157bc1f5341527e3f1698d96066f22f))
+* implement guarded credential transport and native child pane integration for OpenCode 2.3.2 ([7f6eaa9](https://github.com/yohi/herdr-opencode-child-panes/commit/7f6eaa9fe2a7ce7915e5e41b9d4341c6f1e59136))
+* implement passive existing-session attach for OpenCode 2.3.2 ([8e95bb5](https://github.com/yohi/herdr-opencode-child-panes/commit/8e95bb50c02561e4777514f0ab55b2f320a482fc))
+* Launcher専用の起動消費記録を分離 ([2a44b27](https://github.com/yohi/herdr-opencode-child-panes/commit/2a44b274b68703b24fedffec8a22990a0e24e2bd))
+* Native TUI entryにRoot・Passive Childの初期化とLifecycleを接続 ([f087af8](https://github.com/yohi/herdr-opencode-child-panes/commit/f087af86e3aa60536c86a26affacdc152ce752bb))
+* Native TUIのstartManagementにGuard経由のPane Orchestratorを接続 ([df62214](https://github.com/yohi/herdr-opencode-child-panes/commit/df62214518ed25e70cf71ace2308027cbb344060))
+* OpenCode 2.3.2 互換性 Task 0 証跡と Task 1 TUI 契約 ([07747a7](https://github.com/yohi/herdr-opencode-child-panes/commit/07747a76cfe3cf40794cc0e2d07bc4ea7d9c91a5))
+* Passive TUIを既存Sessionに限定接続 ([fbd22c4](https://github.com/yohi/herdr-opencode-child-panes/commit/fbd22c40eb9abadf19e469c5ec60f97e27b4cbdb))
+* Passive子TUIの管理開始を拒否 ([df260c2](https://github.com/yohi/herdr-opencode-child-panes/commit/df260c293208202daec24aa26eb28a29d7926b18))
+* Passive対象の受け渡しと再消費を保護 ([f7f0f9b](https://github.com/yohi/herdr-opencode-child-panes/commit/f7f0f9bb452ef6f163516d12089d3ba36bb4b66c))
+* record Candidate A approval and gate releases by artifact hash ([16d5e15](https://github.com/yohi/herdr-opencode-child-panes/commit/16d5e1574e4f3c1de94bab8f71c3ab80ecc005eb))
+* Root Evidence BridgeとCandidate A Child Launcherの接続 ([4b3033c](https://github.com/yohi/herdr-opencode-child-panes/commit/4b3033cde2a888dd0533a68b7f73203fe1aae295))
+* Root側の認証観測を公開APIで実装しGuardへ接続 ([0494da5](https://github.com/yohi/herdr-opencode-child-panes/commit/0494da5233472ef399777096db057b2a7a9b8c4c))
+* Root観測と所有権の検証を強化 ([296826c](https://github.com/yohi/herdr-opencode-child-panes/commit/296826c3dedc5fe798d9971031aa232816e4e027))
+* 復旧マーカーの排他と安全な終了処理を追加 ([c6604da](https://github.com/yohi/herdr-opencode-child-panes/commit/c6604da0120e986fed586e06266a6e5e4c62c1d8))
+* 所有権の基礎部品を追加 ([546d48d](https://github.com/yohi/herdr-opencode-child-panes/commit/546d48df16163aaebdaa9a8479a8e4da127eefa6))
+* 認証プロファイル別に起動を制限 ([3ddccce](https://github.com/yohi/herdr-opencode-child-panes/commit/3ddcccecb4585cd9d4c942fa8cc9124238532e3e))
+
+
+### Bug Fixes
+
+* Child接続後に認証環境変数を削除 ([9443e5a](https://github.com/yohi/herdr-opencode-child-panes/commit/9443e5af3157f56c057f6d6ee3d4ed0ac2972ba6))
+* Child接続後に認証環境変数を削除 ([0ea2e9e](https://github.com/yohi/herdr-opencode-child-panes/commit/0ea2e9e8a011bd24d3492f36174cf0d31c964621))
+* drain pane orchestration before root shutdown ([9a4c867](https://github.com/yohi/herdr-opencode-child-panes/commit/9a4c8679f3c77e8af4bf8aee350ffcf3e3c4e1ef))
+* engines.nodeを20.8.0以上に引き上げてabstract socket回帰を回避 ([01dad9d](https://github.com/yohi/herdr-opencode-child-panes/commit/01dad9d0bdc9efb8923a487d49686f4d5e980c1c))
+* GitHubリリースイベントを承認検証へ連携 ([cac71a4](https://github.com/yohi/herdr-opencode-child-panes/commit/cac71a40c4c43ad25ce5090506626ec42ce05446))
+* Node 20のテスト依存関係を整合 ([936fb20](https://github.com/yohi/herdr-opencode-child-panes/commit/936fb20967403defba234afe345d536c1e77e4d1))
+* OpenCode 読み取りに中断期限を設ける ([89e77d0](https://github.com/yohi/herdr-opencode-child-panes/commit/89e77d0ab42d5acf3b6eda7a725b34c4d34c8e9d))
+* passive attach のレビュー指摘を修正 ([2b05e2d](https://github.com/yohi/herdr-opencode-child-panes/commit/2b05e2dff5309a0423aa0a3f52154921020b2b43))
+* preserve Herdr errors and canonicalize server identity ([7e53ebd](https://github.com/yohi/herdr-opencode-child-panes/commit/7e53ebd8f8f671f9716a5f4bf139f1a9e0fbd647))
+* Root起動証跡の失敗と退役競合を拒否する ([d457c37](https://github.com/yohi/herdr-opencode-child-panes/commit/d457c37a6a72874c671924b6e7790d04b378af4b))
+* SonarCloudの新規コード指摘を解消 ([bd59bfe](https://github.com/yohi/herdr-opencode-child-panes/commit/bd59bfe6f7c322efc3ba534cfdd7be676b2dca75))
+* timeout子孫プロセスとTUI監視tickを制御する ([2716c3d](https://github.com/yohi/herdr-opencode-child-panes/commit/2716c3d291105391eb20721b47896b5d25a80818))
+* タイムアウトしたコマンドを確実にsettleする ([c489302](https://github.com/yohi/herdr-opencode-child-panes/commit/c48930252e1b684388818ee03c7d4b11253e3745))
+* タイムアウト後の正常終了を拒否 ([0b8a9a6](https://github.com/yohi/herdr-opencode-child-panes/commit/0b8a9a6b2e49794acc68a0551e8adce974935b6b))
+* マーカー作成直後にdirtyを記録して書き込み失敗時にretainedを返す ([ac04a8b](https://github.com/yohi/herdr-opencode-child-panes/commit/ac04a8b27525ae7dbe9f51e2db4cd972ee30d338))
+* リリース承認を成果物のSHA-256に拘束 ([0d9b048](https://github.com/yohi/herdr-opencode-child-panes/commit/0d9b048987e5dad26d18ae806b60dcccb41fd168))
+* 削除ペインのroute再確認を期限内に制限 ([4c347f4](https://github.com/yohi/herdr-opencode-child-panes/commit/4c347f48dec557193c12fb0e5c9b0e8a6154ea7f))
+* 削除中の親から子ペインを起動しない ([a25590d](https://github.com/yohi/herdr-opencode-child-panes/commit/a25590d3c0eed73c4aaa2659ee3eb3696052b5a6))
+* 削除済みセッションのペイン閉鎖で最新ルートを確認 ([24086ba](https://github.com/yohi/herdr-opencode-child-panes/commit/24086bac4435eb06594aa22f5ed88041dfb58dc5))
+* 削除済みペインの誤クローズを防止 ([ffaa523](https://github.com/yohi/herdr-opencode-child-panes/commit/ffaa5232adeef62a604c10b5a4a375ecddcda1bd))
+* 削除済み子セッションのペインを安全に閉じる ([f26840d](https://github.com/yohi/herdr-opencode-child-panes/commit/f26840de578dee2d87b4146674a34a8bfe859b3e))
+* 子ペイン終了と起動競合を保護する ([9d5fbf1](https://github.com/yohi/herdr-opencode-child-panes/commit/9d5fbf133decac8cc109add5432811cd51abae57))
+* 対象guardedクライアントで要求複製と送信直前の期限再検査を強化 ([d15f702](https://github.com/yohi/herdr-opencode-child-panes/commit/d15f7022ae1bc4ae031c109ad2b084f4e0bf586c))
+* 復旧スコープを正準化して異常終了後のMarker回避を排除 ([c7f605e](https://github.com/yohi/herdr-opencode-child-panes/commit/c7f605edf4ee5dbe67406238c4ade107a759d150))
+* 承認済み4件の安全性是正 ([9cb69a7](https://github.com/yohi/herdr-opencode-child-panes/commit/9cb69a78d5c9832cd818ac814b61b5fd18065bc8))
+* 操作後の所有権を最終確認 ([ec6d4d9](https://github.com/yohi/herdr-opencode-child-panes/commit/ec6d4d9ea88b4288a02ebc5449510504f3cbef7f))
+* 旧setup引数互換とテスト境界を強化する ([ea787b1](https://github.com/yohi/herdr-opencode-child-panes/commit/ea787b1c9af2e03f60f193cfb08a2d493d4d9552))
+* 旧参照の公開経路から保護Workflowを分離 ([da427a1](https://github.com/yohi/herdr-opencode-child-panes/commit/da427a1eaebacd708bd867ebcdb6c7764de85952))
+* 未確認ペインのロールバックを許可 ([a91e644](https://github.com/yohi/herdr-opencode-child-panes/commit/a91e644c08d5e6a09c6492e089a3806772a93628))
+* 未確認ペインの閉鎖権限を固定 ([8e52290](https://github.com/yohi/herdr-opencode-child-panes/commit/8e52290939698122f2066cc6d2e33c8796757308))
+* 適用済みcloseの事後証拠再検証を除外して誤UNKNOWN・誤隔離を防ぐ ([2a95de1](https://github.com/yohi/herdr-opencode-child-panes/commit/2a95de1e7cb06450d169bf168c46b40792d53178))
+
 ## [2.0.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v1.1.0...v2.0.0) (2026-10-29)
 
 
