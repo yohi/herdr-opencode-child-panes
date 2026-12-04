@@ -84,6 +84,13 @@ describe("release control contract", () => {
       releaseWorkflow.indexOf("\n  release-control:"),
     );
     expect(approvalJob).toContain('node-version: "20"');
+    const validatorStart = approvalJob.indexOf("        id: approval");
+    const validatorEnd = approvalJob.indexOf("        run: |", validatorStart);
+    expect(validatorStart).toBeGreaterThanOrEqual(0);
+    expect(validatorEnd).toBeGreaterThan(validatorStart);
+    expect(approvalJob.slice(validatorStart, validatorEnd)).toContain(
+      "GITHUB_EVENT_ACTION: ${{ github.event.action }}",
+    );
   });
 
   it("requires the packed artifact to match the accepted SHA-256", () => {
