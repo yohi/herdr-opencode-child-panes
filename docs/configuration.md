@@ -1,31 +1,35 @@
 # Configuration
 
-All plugin settings are read from environment variables. Invalid values fall back to documented defaults instead of throwing. For runtime prerequisites and setup, see [getting-started.md](getting-started.md).
+> **V2 is not production ready.** This package's Native TUI entry is evaluated only against OpenCode `2.3.2` and Herdr `0.9.4` on Linux, on the same host and OS user with a registered local service. Candidate A is `APPROVED` but `UNVERIFIED`; keep `HERDR_CHILD_PANES_AUTH_PROFILE` unset. Loading the TUI entry does not enable management.
+
+The Native TUI lifecycle settings are read from environment variables. Invalid values fall back to documented defaults instead of throwing. The server-plugin entry is retired and does not use these settings. For loader scope, disable/rollback, and runtime prerequisites, see [getting-started.md](getting-started.md).
 
 ## Required environment variables
 
 | Variable | Description |
 | --- | --- |
-| `HERDR_ENV` | Identifies the Herdr environment. Required for the plugin to load. Herdr sets this automatically inside the pane. |
-| `HERDR_PANE_ID` | ID of the Herdr pane that hosts this OpenCode root session. Herdr sets this automatically inside the pane. |
+| `HERDR_ENV` | Identifies the Herdr environment. Herdr sets this inside the managed pane. |
+| `HERDR_PANE_ID` | ID of the Herdr pane hosting this TUI. Herdr sets this inside the managed pane. |
+| `HERDR_SESSION` | Herdr session identity required for Root ownership. Set by Herdr. |
+| `HERDR_SOCKET_PATH` | Herdr socket path required for Root ownership. Set by Herdr. |
 
-If either variable is missing, the plugin does not initialize.
+If a required value is missing, the Root does not initialize. Passive Child setup additionally requires Herdr workspace and tab identity; do not synthesize Herdr values outside a Herdr-managed pane.
 
 ## Optional environment variables
 
 | Variable | Default | Valid values | Description |
 | --- | --- | --- | --- |
-| `HERDR_CHILD_PANES` | `true` | `true`, `false`, `0`, `1`, `yes`, `no` | Master switch. Any value that parses as `false`, `0`, or `no` disables child-pane visualization. |
+| `HERDR_CHILD_PANES` | `true` | `true`, `false`, `0`, `1`, `yes`, `no` | Additional master switch. Any value parsed as false disables the Root. Keep `false` for a fail-closed disable; it does not replace leaving the authentication profile unset. |
 | `HERDR_CHILD_PANES_MAX` | `4` | Positive integer | Maximum number of concurrently managed child panes. |
-| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | Non-negative integer (milliseconds) | Grace period before an idle child pane is closed. |
-| `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`, `right`, `down`, `up`, `left` | Parsed for backward compatibility. The fixed child-pane layout always splits right for the first child and down within the right column for additional children, so this value does not affect layout. |
-| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(unset)_ | A catalogued authentication profile id | Native TUI only. **Explicit opt-in** for pane management: unset, unknown, unverified or unapproved profiles leave management off (the Root still holds its owner and answers launch evidence, but starts no panes). The product profile `candidate-a-local-service` is currently `UNVERIFIED`, so management is off by default. There is no fallback to any other attach path. |
+| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | Positive integer (milliseconds) | Grace period before an idle child pane is closed. |
+| `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`, `right`, `down` | Parsed for backward compatibility. The fixed child-pane layout always splits right for the first child and down within the right column for additional children, so this value does not affect layout. |
+| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(unset)_ | A catalogued authentication profile id | Native TUI only. **Explicit opt-in** for pane management: the catalog must mark a profile both `VERIFIED` and `APPROVED`, and the runtime must observe matching authentication evidence. Otherwise the Root may hold ownership and answer launch-evidence requests but starts no panes. Candidate A (`candidate-a-local-service`) is Owner-approved but currently `UNVERIFIED`, so setting this variable does not enable management. Formal host acceptance is an additional operational prerequisite, not a runtime-checked flag. There is no fallback to another attach path. |
 | `HERDR_CHILD_PANES_DEBUG` | `false` | `true`, `false`, `0`, `1`, `yes`, `no` | Enables debug logging when parsed as `true`, `1`, or `yes`. |
 
 ## Fallback behavior
 
 - Non-integer values for numeric variables are ignored and the default is used.
-- Negative values for `HERDR_CHILD_PANES_MAX` and `HERDR_CHILD_PANES_IDLE_MS` are ignored and the default is used.
+- Values below `1` for integer settings are ignored and the default is used.
 - Unrecognized boolean strings fall back to the default.
 - Empty values are treated as unset and fall back to the default.
 
@@ -33,15 +37,13 @@ If either variable is missing, the plugin does not initialize.
 
 - `HERDR_ENV` and `HERDR_PANE_ID` must be provided by Herdr, not by untrusted sources.
 - `HERDR_CHILD_PANES_DEBUG` may emit detailed logs. Do not enable in environments where session IDs or pane contents are sensitive.
-- The plugin does not read `OPENCODE_SERVER_PASSWORD` or `OPENCODE_SERVER_USERNAME` directly. It only inherits them into the `opencode attach` child process.
+- Candidate A obtains the registered local service credential through the public service API and places it in the passive child TUI's startup environment; it is not sent through Herdr argv, a URL, or a shell command. The latest isolated proof found the dummy values remained visible in Linux `/proc/<pid>/environ` after live-environment scrubbing, and a historical OpenCode log canary match remains unresolved. Candidate A therefore remains technically unverified and disabled; this is not a production-safe credential boundary.
 
 ## Example configuration
 
 ```sh
-export HERDR_CHILD_PANES=true
-export HERDR_CHILD_PANES_MAX=4
-export HERDR_CHILD_PANES_IDLE_MS=10000
-export HERDR_CHILD_PANES_DEBUG=false
+export HERDR_CHILD_PANES=false
+unset HERDR_CHILD_PANES_AUTH_PROFILE
 ```
 
-No restart-specific settings are required. Changes take effect the next time OpenCode starts.
+This is the safe disabled configuration. Do not set `HERDR_CHILD_PANES_AUTH_PROFILE` until Candidate A technical verification is complete and formal host acceptance has been obtained; host acceptance is an operational prerequisite, not a runtime-checked flag. V2 loader installation through npm / `opencode plugin add` has not been verified.

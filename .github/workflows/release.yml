@@ -8,8 +8,19 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
+      operation:
+        description: Explicit release operation
+        required: true
+        type: choice
+        options:
+          - create-release
+          - publish-retry
       tag_name:
-        description: Existing release tag to publish
+        description: Exact package tag, for example v2.1.0
+        required: true
+        type: string
+      target_commit:
+        description: Exact 40-character commit for that tag
         required: true
         type: string
 
@@ -24,8 +35,6 @@ jobs:
       contents: write
       pull-requests: write
     outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
       prs_created: ${{ steps.release.outputs.prs_created }}
       pr: ${{ steps.release.outputs.pr }}
     steps:
@@ -34,6 +43,7 @@ jobs:
         with:
           release-type: node
           target-branch: master
+          skip-github-release: true
 
   # release-please が package.json を再シリアライズすると biome のフォーマットと競合する
   # ため、リリース PR ブランチ上で整形済みの状態に保つ。
@@ -73,24 +83,83 @@ jobs:
           git commit -m "chore(release): format package.json"
           git push
 
-  publish:
-    needs: release-please
+  approval:
     if: >-
-      ${{ always() && (github.event_name == 'release' ||
-      github.event_name == 'workflow_dispatch' ||
-      needs.release-please.outputs.release_created == 'true') }}
+      ${{ github.actor == github.repository_owner &&
+      ((github.event_name == 'release' && github.event.action == 'published' &&
+      github.event.release.prerelease == false) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+      (inputs.operation == 'create-release' || inputs.operation == 'publish-retry'))) }}
     runs-on: ubuntu-slim
     timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.approval.outputs.tag_name }}
+      commit_sha: ${{ steps.approval.outputs.commit_sha }}
+      operation: ${{ steps.approval.outputs.operation }}
+      package_sha256: ${{ steps.approval.outputs.package_sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: >-
+            ${{ github.event_name == 'release' && github.event.release.tag_name ||
+            inputs.target_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+
+      - name: Validate exact owner-approved version, tag, and commit
+        id: approval
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag_name }}
+          RELEASE_COMMIT_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.target_commit || '' }}
+          RELEASE_OPERATION: ${{ github.event_name == 'release' && 'publish-retry' || inputs.operation }}
+          RELEASE_IS_PRERELEASE: ${{ github.event_name == 'release' && github.event.release.prerelease || false }}
+        run: |
+          set -euo pipefail
+          actual_commit="$(git rev-parse HEAD)"
+          if [[ -n "$RELEASE_COMMIT_INPUT" && "$RELEASE_COMMIT_INPUT" != "$actual_commit" ]]; then
+            echo "Release approval denied: selected commit does not match the checked-out ref." >&2
+            exit 1
+          fi
+          export RELEASE_COMMIT="$actual_commit"
+          approval_output="$(node scripts/release-approval.mjs)"
+          printf '%s\n' "$approval_output"
+          mapfile -t approved_hashes < <(
+            printf '%s\n' "$approval_output" | awk -F= '$1 == "accepted_package_sha256" { print $2 }'
+          )
+          if [[ ${#approved_hashes[@]} -ne 1 || ! "${approved_hashes[0]}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Release approval denied: accepted package hash output is missing or invalid." >&2
+            exit 1
+          fi
+          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
+          if ! git merge-base --is-ancestor "$actual_commit" origin/master; then
+            echo "Release approval denied: target commit is not on master." >&2
+            exit 1
+          fi
+          {
+            echo "tag_name=$RELEASE_TAG"
+            echo "commit_sha=$actual_commit"
+            echo "operation=$RELEASE_OPERATION"
+            echo "package_sha256=${approved_hashes[0]}"
+          } >> "$GITHUB_OUTPUT"
+
+  release-control:
+    needs: approval
+    if: ${{ needs.approval.result == 'success' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 20
     permissions:
       contents: write
       packages: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: >-
-            ${{ github.event_name == 'release' && github.event.release.tag_name ||
-            github.event_name == 'workflow_dispatch' && inputs.tag_name ||
-            needs.release-please.outputs.tag_name }}
+          ref: ${{ needs.approval.outputs.commit_sha }}
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -101,20 +170,77 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Normalize release metadata
-        run: npx --no-install biome format --write package.json
-
       - name: Run lint
         run: npm run lint
 
       - name: Run typecheck
         run: npm run typecheck
 
+      - name: Build plugin
+        run: npm run build
+
       - name: Run tests
         run: npm run test
 
-      - name: Build plugin
-        run: npm run build
+      - name: Pack and verify the accepted artifact
+        id: pack
+        env:
+          ACCEPTED_PACKAGE_SHA256: ${{ needs.approval.outputs.package_sha256 }}
+        run: |
+          set -euo pipefail
+          package_file="$(npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP" | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].filename')"
+          package_path="$RUNNER_TEMP/$package_file"
+          test -f "$package_path"
+          RELEASE_PACKAGE_FILE="$package_path" \
+            RELEASE_ACCEPTED_PACKAGE_SHA256="$ACCEPTED_PACKAGE_SHA256" \
+            node scripts/release-approval.mjs --verify-artifact
+          echo "package_file=$package_path" >> "$GITHUB_OUTPUT"
+
+      - name: Verify whether the release already exists
+        env:
+          RELEASE_OPERATION: ${{ needs.approval.outputs.operation }}
+          RELEASE_TAG: ${{ needs.approval.outputs.tag_name }}
+          RELEASE_COMMIT: ${{ needs.approval.outputs.commit_sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$RELEASE_COMMIT" ]]; then
+            echo "Release denied: checked-out commit changed after approval." >&2
+            exit 1
+          fi
+          if [[ "$RELEASE_OPERATION" == "create-release" ]]; then
+            set +e
+            git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1
+            tag_status=$?
+            set -e
+            if [[ "$tag_status" -eq 0 ]]; then
+              echo "Release denied: tag already exists; use publish-retry only for an approved published release." >&2
+              exit 1
+            fi
+            if [[ "$tag_status" -ne 2 ]]; then
+              echo "Release denied: could not verify that the tag is absent." >&2
+              exit 1
+            fi
+          elif [[ "$RELEASE_OPERATION" == "publish-retry" ]]; then
+            release_json="$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease)"
+            jq -e '.isDraft == false and .isPrerelease == false' <<< "$release_json" >/dev/null
+            tag_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+            if [[ "$tag_commit" != "$RELEASE_COMMIT" ]]; then
+              echo "Release denied: release tag does not resolve to the approved commit." >&2
+              exit 1
+            fi
+          else
+            echo "Release denied: unknown operation." >&2
+            exit 1
+          fi
+
+      - name: Create approved GitHub release
+        if: ${{ needs.approval.outputs.operation == 'create-release' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.approval.outputs.tag_name }}
+          RELEASE_COMMIT: ${{ needs.approval.outputs.commit_sha }}
+        run: gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" --generate-notes
 
       - name: Configure GitHub Packages
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -124,23 +250,26 @@ jobs:
           scope: "@${{ github.repository_owner }}"
 
       - name: Publish to GitHub Packages
-        run: |
-          PACKAGE_SPEC=$(node -p 'const packageJson = require("./package.json"); packageJson.name + "@" + packageJson.version')
-          if npm view "$PACKAGE_SPEC" version --registry="https://npm.pkg.github.com" >/dev/null 2>&1; then
-            echo "$PACKAGE_SPEC is already published; skipping npm publish"
-          else
-            npm publish --ignore-scripts
-          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pack and upload release asset
+          PACKAGE_FILE: ${{ steps.pack.outputs.package_file }}
         run: |
-          PACKAGE_FILE=$(npm pack)
-          gh release upload --clobber "$TAG_NAME" "$PACKAGE_FILE"
+          set -euo pipefail
+          PACKAGE_SPEC=$(node -p 'const packageJson = require("./package.json"); packageJson.name + "@" + packageJson.version')
+          EXPECTED_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$PACKAGE_FILE" | openssl base64 -A)"
+          if EXISTING_INTEGRITY=$(npm view "$PACKAGE_SPEC" dist.integrity --registry="https://npm.pkg.github.com" 2>/dev/null); then
+            if [[ "$EXISTING_INTEGRITY" != "$EXPECTED_INTEGRITY" ]]; then
+              echo "$PACKAGE_SPEC is published with a different artifact; refusing release asset replacement." >&2
+              exit 1
+            fi
+            echo "$PACKAGE_SPEC already matches the accepted package artifact; skipping npm publish"
+          else
+            npm publish "$PACKAGE_FILE" --ignore-scripts --registry="https://npm.pkg.github.com"
+          fi
+
+      - name: Upload release asset
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: >-
-            ${{ github.event_name == 'release' && github.event.release.tag_name ||
-            github.event_name == 'workflow_dispatch' && inputs.tag_name ||
-            needs.release-please.outputs.tag_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.approval.outputs.tag_name }}
+          PACKAGE_FILE: ${{ steps.pack.outputs.package_file }}
+        run: gh release upload --clobber "$RELEASE_TAG" "$PACKAGE_FILE"

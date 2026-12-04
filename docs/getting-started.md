@@ -1,65 +1,42 @@
 # Getting Started
 
-This guide walks through installing and verifying `herdr-opencode-child-panes`.
+> **V2 is not production ready.** This branch packages version `2.0.0` for evaluation against OpenCode `2.3.2` and Herdr `0.9.4` on Linux, on the same host and OS user, using a registered local OpenCode service. Candidate A is Owner-approved for adoption but remains technically `UNVERIFIED`, so the current catalog denies pane management even with explicit opt-in. The runtime checks profile verification/approval and matching authentication evidence; it does not check the separate host-acceptance record. Host acceptance remains an operational prerequisite for production use, and is currently blocked. Do not install or activate this integration in production.
 
-## Prerequisites
+For existing V1 installations, use the maintained [`support/v1.x` branch](https://github.com/yohi/herdr-opencode-child-panes/tree/support/v1.x) and its version-specific instructions. Do not treat this V2 branch as a V1 upgrade guide.
 
-- **Node.js** 20 or later.
-- **Herdr** installed and available on your `PATH` as `herdr`.
-- **OpenCode** 1.17.x or newer, with the plugin hooks consumed by this plugin.
-- A Herdr pane configured to host an OpenCode root session.
+## V2 TUI loader contract (scoped evidence)
 
-## Install the Herdr integration
+OpenCode `2.3.2` loads the package's `./tui` export from the TUI plugin configuration. The configuration file is `cli.json` under the OpenCode global config directory (for example, `$XDG_CONFIG_HOME/opencode/cli.json`). A `plugins` entry may identify a package or local path:
 
-Herdr must know how to run OpenCode inside a pane. Register the integration once:
-
-```sh
-herdr integration install opencode
+```json
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/herdr-opencode-child-panes",
+      "options": {}
+    }
+  ]
+}
 ```
 
-Verify that the integration is listed:
+The package must expose `./tui`, whose default export is an object with a non-empty `id` and a `setup` function. The loader evidence used a local-directory plugin and verified setup, reload cleanup, and process-exit cleanup on OpenCode `2.3.2`. The npm registry / `opencode plugin add` installation path was **not tested**. This loader fact is not product acceptance and does not enable pane management.
 
-```sh
-herdr integration list
-```
+## Current activation state
 
-## Build and install the plugin
+- Keep `HERDR_CHILD_PANES_AUTH_PROFILE` unset. Candidate A (`candidate-a-local-service`) is `APPROVED` but `UNVERIFIED`, and the manager requires both `APPROVED` and `VERIFIED` plus matching runtime authentication evidence. Formal host acceptance is a separate operational prerequisite, not a runtime-checked flag.
+- `HERDR_CHILD_PANES=false` is an additional fail-closed disable switch. Leaving the profile unset is required regardless.
+- Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SESSION`, and `HERDR_SOCKET_PATH` to a Root TUI. Child TUI context also requires Herdr workspace and tab identity. Do not synthesize these values outside a Herdr-managed pane.
+- The intended Root owner manages only verified descendants. The packaged child launcher passes a non-secret handoff; a Child TUI is passive and navigates only to an existing session. It does not become another manager.
+- Multiple TUIs connected to one OpenCode service may receive events for multiple roots; ownership filtering is required. Shared-service isolation has not completed formal host acceptance.
 
-Clone or open the plugin repository, then build it:
+## Supported evaluation boundary
 
-```sh
-npm install
-npm run build
-```
+The intended scope is Linux, same host, same OS user, and a registered local OpenCode service. Remote, standalone, unauthenticated, cross-user, and other-platform configurations are unsupported. The server-plugin package entry (`.` / `setupV2`) is retired: remove it from the OpenCode server `plugin` list. It only emits a migration warning and cannot manage panes; the Native TUI entry does not fall back to it.
 
-Copy the built `dist/` directory into OpenCode's plugin directory. The exact path depends on your OpenCode installation:
+## Disable and rollback
 
-```sh
-cp -r dist <opencode-plugins-dir>/herdr-opencode-child-panes
-```
+The current safe state is to leave the authentication profile unset and not activate pane management. If a local evaluation has loaded the TUI entry, remove that entry from `cli.json`; remove the retired package from the server `plugin` list as well. Follow the host's normal plugin reload lifecycle—do not stop or replace the OpenCode service, terminate unrelated sessions, or close panes as a rollback shortcut.
 
-For example, on many systems the plugin directory is under the OpenCode configuration directory. Consult OpenCode's plugin documentation if you are unsure.
+Do not delete an unresolved Recovery Marker or take over an owner generation while a managed pane may remain. The manager intentionally fails closed in that condition. V1 maintenance remains separate on `support/v1.x`; do not load V1 and V2 management paths concurrently.
 
-Restart OpenCode so it loads the plugin.
-
-## Verify the first child pane
-
-1. Open a Herdr pane that hosts an OpenCode root session.
-2. Ask the agent to spawn a subagent, for example:
-
-   ```text
-   Use a subagent to summarize README.md.
-   ```
-
-3. Watch for a new pane to appear to the right of the root session. The new pane should run `opencode attach <child-session-id>`.
-4. The main pane keeps focus. When the subagent finishes and goes idle, the child pane closes automatically after the configured grace period.
-
-## Common pitfalls
-
-- **No child pane appears**: Confirm `HERDR_ENV` and `HERDR_PANE_ID` are present inside the pane. They are set by Herdr, not by the user.
-- **Child pane opens but attach fails**: Verify that `opencode` is on the `PATH` inside the new pane and that the OpenCode server is reachable.
-- **Too many panes stack up**: Check `HERDR_CHILD_PANES_MAX`. The default is `4`; additional child sessions are ignored for visualization.
-- **Idle panes stay open**: Check `HERDR_CHILD_PANES_IDLE_MS`. The default grace period is 10 seconds, but new activity cancels the close timer.
-- **Layout looks wrong after external changes**: The plugin counts capacity from the live layout, but it does not restore custom layouts. Restarting OpenCode will rebuild the layout for new child sessions.
-
-For exact state-machine behavior, see [SPEC.md](../SPEC.md).
+See [V2 migration notes](migration-v2.md), the [configuration reference](configuration.md), and the [acceptance record](superpowers/evidence/2026-11-25-opencode-v2.3.2-feasibility.md) for the current limitations and acceptance status.
