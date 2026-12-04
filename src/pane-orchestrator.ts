@@ -1,6 +1,10 @@
 import { createAsyncQueue } from "./async-queue.js";
 import type { AttachLauncher } from "./attach-launcher.js";
-import type { ChildSession, ChildSessionRegistry } from "./child-session.js";
+import {
+  type ChildSession,
+  type ChildSessionRegistry,
+  isTerminalChildParent,
+} from "./child-session.js";
 import { resolveSessionId } from "./event-resolver.js";
 import type { Logger } from "./logger.js";
 import type { ChildOwnershipResolver } from "./ownership-resolver.js";
@@ -100,6 +104,10 @@ export interface CreatePaneOrchestratorOptions {
   readonly config: HerdrChildPanesConfig;
   /** Adapter for invoking Herdr CLI commands. */
   readonly herdrClient: HerdrClient;
+  /** Guarded cleanup for a Root-created pane whose launch is not yet confirmed. */
+  readonly rollbackPane?: (paneId: string) => Promise<boolean>;
+  /** Deletes a pane only when its confirmed session is gone and it is still routed there. */
+  readonly closeDeletedPane?: (paneId: string, sessionId: string) => Promise<boolean>;
   /** Decides whether a created session belongs to this pane. */
   readonly ownershipResolver: ChildOwnershipResolver;
   /** Registry tracking child session lifecycle state. */
@@ -134,6 +142,10 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   const directory = options.directory;
   const config = options.config;
   const herdrClient = options.herdrClient;
+  const rollbackPane =
+    options.rollbackPane ?? ((childPaneId: string) => herdrClient.closePane(childPaneId));
+  const closeDeletedPane =
+    options.closeDeletedPane ?? ((childPaneId: string) => herdrClient.closePane(childPaneId));
   const ownershipResolver = options.ownershipResolver;
   const registry = options.registry;
   const attachLauncher = options.attachLauncher;
@@ -192,6 +204,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   function finalizeSuccessfulClose(sessionId: string, childPaneId?: string): boolean {
     if (childPaneId !== undefined) {
       removeChildPaneId(childPaneId);
+      registry.releasePaneCapacity(childPaneId);
     }
     registry.clearPaneId(sessionId);
     const current = registry.get(sessionId);
@@ -211,10 +224,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     if (spawnReservations.has(sessionId)) {
       return true;
     }
-    const paneCount = registry
-      .listActive()
-      .filter((session) => session.paneId !== undefined).length;
-    if (paneCount + spawnReservations.size >= config.maxPanes) {
+    if (!registry.reservePaneCapacity(sessionId, config.maxPanes)) {
       if (kind === "reopen") {
         logger.warn("Reopen deferred because capacity was full", { sessionId });
         return false;
@@ -228,10 +238,19 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     return true;
   }
 
-  async function closeSpawnedPane(sessionId: string, childPaneId: string): Promise<void> {
+  async function closeSpawnedPane(
+    sessionId: string,
+    childPaneId: string,
+    rollback = false,
+  ): Promise<void> {
     idleDuringSpawn.delete(sessionId);
     registry.setPaneId(sessionId, childPaneId);
-    const closed = await herdrClient.closePane(childPaneId);
+    const deleted = registry.get(sessionId)?.closeReason === "deleted";
+    const closed = rollback
+      ? await rollbackPane(childPaneId)
+      : deleted
+        ? await closeDeletedPane(childPaneId, sessionId)
+        : await herdrClient.closePane(childPaneId);
     if (closed) {
       // Deletion closes are terminal; no handoff is possible.
       finalizeSuccessfulClose(sessionId, childPaneId);
@@ -266,11 +285,12 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       fail(sessionId, "split_failed");
       return;
     }
+    registry.trackPaneCapacity(sessionId, newPaneId);
 
     // Deletion can arrive while splitPane is in flight. The new pane is the
     // only resource created by this operation, so close it without attaching.
     if (registry.get(sessionId)?.state === "closing") {
-      await closeSpawnedPane(sessionId, newPaneId);
+      await closeSpawnedPane(sessionId, newPaneId, true);
       return;
     }
 
@@ -283,7 +303,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     if (!attached) {
       // Only the freshly created pane may be rolled back; the child session
       // itself is never touched.
-      await herdrClient.closePane(newPaneId);
+      if (await rollbackPane(newPaneId)) {
+        registry.releasePaneCapacity(newPaneId);
+      }
       fail(sessionId, "attach_failed");
       return;
     }
@@ -334,6 +356,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     }
     if (!registry.transitionTo(session.sessionId, "spawning")) {
       spawnReservations.delete(session.sessionId);
+      registry.releasePaneCapacityReservation(session.sessionId);
       return Promise.resolve();
     }
 
@@ -348,10 +371,15 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
           }
           return;
         }
+        if (isTerminalChildParent(registry.get(current.parentId))) {
+          fail(current.sessionId, "parent_terminal");
+          return;
+        }
         await runSpawn(current.sessionId, kind);
       })
       .finally(() => {
         spawnReservations.delete(session.sessionId);
+        registry.releasePaneCapacityReservation(session.sessionId);
       })
       .catch((error: unknown) => {
         if (!taskStarted && kind === "reopen") {
@@ -386,7 +414,11 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       if (!current || current.state !== "closing") {
         return;
       }
-      if (await herdrClient.closePane(childPaneId)) {
+      const deleted = current.closeReason === "deleted";
+      const closed = deleted
+        ? await closeDeletedPane(childPaneId, sessionId)
+        : await herdrClient.closePane(childPaneId);
+      if (closed) {
         const reopenRequested = finalizeSuccessfulClose(sessionId, childPaneId);
         logger.info("Child pane closed", { sessionId, paneId: childPaneId });
         if (reopenRequested) {
@@ -396,6 +428,12 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
           }
         }
         return;
+      }
+      const latest = registry.get(sessionId);
+      if (!deleted && latest?.state === "closing" && latest.closeReason === "deleted") {
+        // Deletion may arrive during an idle close. Retry immediately through
+        // the deletion-specific route and Root split-proof checks.
+        continue;
       }
       if (attempt >= retries) {
         fail(sessionId, "close_failed");
@@ -473,6 +511,14 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       pendingSpawnRequests.delete(sessionId);
       return;
     }
+    if (isTerminalChildParent(registry.get(parentId))) {
+      pendingSpawnRequests.delete(sessionId);
+      logger.debug("Child parent is terminal before ownership resolution", {
+        sessionId,
+        parentId,
+      });
+      return;
+    }
 
     // Claimed before the await so a delete or duplicate create arriving
     // while ownership resolves is recorded against the in-flight attempt.
@@ -488,6 +534,14 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
             sessionId,
           });
         }
+        return;
+      }
+      if (isTerminalChildParent(registry.get(parentId))) {
+        pendingSpawnRequests.delete(sessionId);
+        logger.debug("Child parent became terminal during ownership resolution", {
+          sessionId,
+          parentId,
+        });
         return;
       }
       if (!owned) {
@@ -771,6 +825,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       deletedBeforeRegistration.clear();
       registry.clearAllTimers();
       queue.dispose();
+      await queue.drain();
     },
   };
 }

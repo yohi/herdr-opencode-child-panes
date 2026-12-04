@@ -27,7 +27,14 @@ type StartupRequest = {
 export type StartupAuthority = object;
 const startupAuthorities = new WeakMap<
   object,
-  { owner: Owner; target: PassiveTarget; command: string; authProfile: string; consumed: boolean }
+  {
+    owner: Owner;
+    target: PassiveTarget;
+    command: string;
+    authProfile: string;
+    consumed: boolean;
+    revoked: boolean;
+  }
 >();
 const claimedSplits = new WeakMap<object, WeakSet<object>>();
 
@@ -42,6 +49,7 @@ export function checkStartupAuthority(
   if (
     !record ||
     record.consumed ||
+    record.revoked ||
     record.owner !== owner ||
     record.authProfile !== authProfile ||
     request.kind !== "run" ||
@@ -74,10 +82,33 @@ export function createRootLaunchRegistry(owner: Owner) {
   const confirmed = new Set<string>();
   const authorities = new Map<string, StartupAuthority>();
   const profiles = new Map<string, string>();
+  let revokedAll = false;
+
+  function revokeLaunch(launchId: string): void {
+    records.delete(launchId);
+    confirmed.delete(launchId);
+    profiles.delete(launchId);
+    const authority = authorities.get(launchId);
+    authorities.delete(launchId);
+    if (authority) {
+      const startup = startupAuthorities.get(authority);
+      if (startup) {
+        startup.revoked = true;
+        startup.consumed = true;
+      }
+    }
+  }
+
   async function launchEvidence(launchId: string): Promise<PassiveTarget | undefined> {
     try {
       const record = records.get(launchId);
-      if (!record || !(await owner.validate()) || !owner.isAccepting()) return;
+      if (
+        !record ||
+        !(await owner.validate()) ||
+        !owner.isAccepting() ||
+        records.get(launchId) !== record
+      )
+        return;
       return decodePassiveTarget(JSON.stringify(record));
     } catch {
       return;
@@ -86,7 +117,13 @@ export function createRootLaunchRegistry(owner: Owner) {
   async function activeEvidence(launchId: string): Promise<PassiveTarget | undefined> {
     try {
       const record = records.get(launchId);
-      if (!record || !confirmed.has(launchId) || !(await owner.validate()) || !owner.isAccepting())
+      if (
+        !record ||
+        !confirmed.has(launchId) ||
+        !(await owner.validate()) ||
+        !owner.isAccepting() ||
+        records.get(launchId) !== record
+      )
         return;
       return structuredClone(record);
     } catch {
@@ -99,7 +136,7 @@ export function createRootLaunchRegistry(owner: Owner) {
       child: PassiveTarget["child"],
       launchGeneration: string,
     ): Promise<PassiveTarget | undefined> {
-      if (!isVerifiedGuardedSplit(owner, split)) return;
+      if (revokedAll || !isVerifiedGuardedSplit(owner, split)) return;
       let claimed = claimedSplits.get(owner);
       if (!claimed) {
         claimed = new WeakSet<object>();
@@ -108,7 +145,14 @@ export function createRootLaunchRegistry(owner: Owner) {
       if (claimed.has(split)) return;
       claimed.add(split);
       const target = await issuePassiveTarget(owner, split, child, launchGeneration);
-      if (!target || records.has(target.launchId) || !(await owner.validate())) return;
+      if (
+        revokedAll ||
+        !target ||
+        records.has(target.launchId) ||
+        !(await owner.validate()) ||
+        revokedAll
+      )
+        return;
       records.set(target.launchId, structuredClone(target));
       const profile = guardedSplitAuthProfile(owner, split);
       if (profile) profiles.set(target.launchId, profile);
@@ -116,6 +160,13 @@ export function createRootLaunchRegistry(owner: Owner) {
     },
     launchEvidence,
     activeEvidence,
+    revoke(launchId: string): void {
+      revokeLaunch(launchId);
+    },
+    revokeAll(): void {
+      revokedAll = true;
+      for (const launchId of [...records.keys()]) revokeLaunch(launchId);
+    },
     async publishEvidence(
       launchId: string,
       write: (pulse: LaunchPulse) => Promise<void>,
@@ -126,7 +177,13 @@ export function createRootLaunchRegistry(owner: Owner) {
         const observedAt = Date.now();
         const pulse = { target: record, observedAt, expiresAt: observedAt + 5_000 };
         await write(pulse);
-        return pulse.expiresAt > Date.now() && (await owner.validate()) && owner.isAccepting();
+        return (
+          records.has(launchId) &&
+          pulse.expiresAt > Date.now() &&
+          (await owner.validate()) &&
+          owner.isAccepting() &&
+          records.has(launchId)
+        );
       } catch {
         return false;
       }
@@ -176,6 +233,7 @@ export function createRootLaunchRegistry(owner: Owner) {
         if (
           raw !== JSON.stringify(await readStatus()) ||
           !(await activeEvidence(record.launchId)) ||
+          !records.has(record.launchId) ||
           item.expiresAt <= Date.now()
         )
           return;
@@ -204,17 +262,80 @@ export function createRootLaunchRegistry(owner: Owner) {
         return;
       }
     },
+    /** A short-lived route hint used only to veto deletion cleanup after reassignment. */
+    async childRouteSessionId(
+      paneId: string,
+      readStatus: () => Promise<unknown>,
+      observedAfter?: number,
+    ): Promise<string | undefined> {
+      try {
+        if (observedAfter !== undefined && !Number.isFinite(observedAfter)) return;
+        const matches = [...records.values()].filter(
+          (record) => record.pane.paneId === paneId && confirmed.has(record.launchId),
+        );
+        if (matches.length !== 1) return;
+        const record = await activeEvidence(matches[0].launchId);
+        if (!record) return;
+        const raw = JSON.stringify(await readStatus());
+        if (!raw) return;
+        const state: unknown = JSON.parse(raw);
+        if (typeof state !== "object" || state === null || Array.isArray(state)) return;
+        const item = state as Record<string, unknown>;
+        if (
+          Object.keys(item)
+            .sort((left, right) => left.localeCompare(right))
+            .join(",") !== "expiresAt,observedAt,routeSessionId,target,version" ||
+          item.version !== 1 ||
+          typeof item.routeSessionId !== "string" ||
+          item.routeSessionId.length === 0 ||
+          item.routeSessionId.length > 1_024 ||
+          JSON.stringify(item.target) !== JSON.stringify(record) ||
+          typeof item.observedAt !== "number" ||
+          !Number.isFinite(item.observedAt) ||
+          (observedAfter !== undefined && item.observedAt <= observedAfter) ||
+          typeof item.expiresAt !== "number" ||
+          !Number.isFinite(item.expiresAt) ||
+          item.observedAt < record.issuedAt ||
+          item.observedAt > Date.now() + 5_000 ||
+          item.expiresAt <= Date.now() ||
+          item.expiresAt > Date.now() + 5_000 ||
+          item.expiresAt <= item.observedAt ||
+          item.expiresAt - item.observedAt > 5_000
+        )
+          return;
+        if (
+          raw !== JSON.stringify(await readStatus()) ||
+          !(await activeEvidence(record.launchId)) ||
+          !records.has(record.launchId) ||
+          item.expiresAt <= Date.now()
+        )
+          return;
+        return item.routeSessionId;
+      } catch {
+        return;
+      }
+    },
     async startupAuthority(launchId: string): Promise<StartupAuthority | undefined> {
       const target = await launchEvidence(launchId);
-      if (!target || confirmed.has(launchId)) return;
+      if (!target || !records.has(launchId) || confirmed.has(launchId)) return;
       const authProfile = profiles.get(launchId);
       if (!authProfile) return;
       const existing = authorities.get(launchId);
-      if (existing) return startupAuthorities.get(existing)?.consumed ? undefined : existing;
+      if (existing) {
+        const state = startupAuthorities.get(existing);
+        return state?.consumed || state?.revoked ? undefined : existing;
+      }
       const command = buildPassiveTargetCommand(target);
       if (!command) return;
       const capability = Object.freeze({});
-      startupAuthorities.set(capability, { owner, target, command, authProfile, consumed: false });
+      startupAuthorities.set(capability, {
+        owner,
+        target,
+        command,
+        authProfile,
+        consumed: false,
+        revoked: false,
+      });
       authorities.set(launchId, capability);
       return capability;
     },
@@ -254,7 +375,8 @@ export function createRootLaunchRegistry(owner: Owner) {
         if (
           first !== second ||
           completionSnapshot !== JSON.stringify(await readCompletion()) ||
-          !(await launchEvidence(launchId))
+          !(await launchEvidence(launchId)) ||
+          !records.has(launchId)
         )
           return false;
         confirmed.add(launchId);

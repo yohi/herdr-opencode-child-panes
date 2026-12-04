@@ -67,6 +67,7 @@ interface Fixture {
   readonly splitPane: Mock<HerdrClient["splitPane"]>;
   readonly resizePane: Mock<HerdrClient["resizePane"]>;
   readonly closePane: Mock<HerdrClient["closePane"]>;
+  readonly rollbackPane: Mock<(paneId: string) => Promise<boolean>>;
   readonly attach: Mock<AttachLauncher["attach"]>;
   readonly isOwnedChild: Mock<ChildOwnershipResolver["isOwnedChild"]>;
   readonly debug: Mock<Logger["debug"]>;
@@ -105,6 +106,7 @@ function createFixture(
     runInPane: vi.fn<HerdrClient["runInPane"]>().mockResolvedValue(true),
     closePane: vi.fn<HerdrClient["closePane"]>().mockResolvedValue(true),
   };
+  const rollbackPane = vi.fn<(paneId: string) => Promise<boolean>>().mockResolvedValue(true);
   const ownershipResolver: ChildOwnershipResolver = {
     isOwnedChild: vi.fn<ChildOwnershipResolver["isOwnedChild"]>().mockResolvedValue(true),
     isTrackedDescendant: vi
@@ -121,7 +123,9 @@ function createFixture(
     warn: vi.fn(),
     error: vi.fn(),
   };
-  const orchestratorOptions: CreatePaneOrchestratorOptions = {
+  const orchestratorOptions: CreatePaneOrchestratorOptions & {
+    readonly rollbackPane: (paneId: string) => Promise<boolean>;
+  } = {
     paneId: CALLER_PANE_ID,
     serverUrl: SERVER_URL,
     directory: DIRECTORY,
@@ -131,6 +135,7 @@ function createFixture(
     registry,
     attachLauncher,
     logger,
+    rollbackPane,
   };
   return {
     orchestrator: createPaneOrchestrator(orchestratorOptions),
@@ -139,6 +144,7 @@ function createFixture(
     splitPane: herdrClient.splitPane as Mock<HerdrClient["splitPane"]>,
     resizePane: herdrClient.resizePane as Mock<HerdrClient["resizePane"]>,
     closePane: herdrClient.closePane as Mock<HerdrClient["closePane"]>,
+    rollbackPane,
     attach: attachLauncher.attach as Mock<AttachLauncher["attach"]>,
     isOwnedChild: ownershipResolver.isOwnedChild as Mock<ChildOwnershipResolver["isOwnedChild"]>,
     debug: logger.debug as Mock<Logger["debug"]>,
@@ -226,6 +232,55 @@ describe("createPaneOrchestrator", () => {
     expect(fixture.attach).not.toHaveBeenCalled();
   });
 
+  it("waits for in-flight attach rollback before disposing", async () => {
+    const fixture = createFixture();
+    let releaseAttach!: (attached: boolean) => void;
+    let markAttachStarted!: () => void;
+    let releaseRollback!: (closed: boolean) => void;
+    let markRollbackStarted!: () => void;
+    const attachStarted = new Promise<void>((resolve) => {
+      markAttachStarted = resolve;
+    });
+    const rollbackStarted = new Promise<void>((resolve) => {
+      markRollbackStarted = resolve;
+    });
+    fixture.attach.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseAttach = resolve;
+          markAttachStarted();
+        }),
+    );
+    fixture.rollbackPane.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseRollback = resolve;
+          markRollbackStarted();
+        }),
+    );
+
+    await registerOwnedChild(fixture);
+    const spawning = fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await attachStarted;
+
+    let disposed = false;
+    const disposing = fixture.orchestrator.dispose().then(() => {
+      disposed = true;
+    });
+    await Promise.resolve();
+    expect(disposed).toBe(false);
+
+    releaseAttach(false);
+    await rollbackStarted;
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(disposed).toBe(false);
+
+    releaseRollback(true);
+    await Promise.all([spawning, disposing]);
+
+    expect(disposed).toBe(true);
+  });
+
   it("replays activity that arrives while child ownership is resolving", async () => {
     const fixture = createFixture();
     await assertReplaysPendingSpawn(fixture, activityEvent(CHILD_ID));
@@ -283,6 +338,12 @@ describe("createPaneOrchestrator", () => {
       };
     }
 
+    function expectParentCloseToBlockChildRegistration(fixture: Fixture): void {
+      expect(fixture.registry.has(CHILD_ID)).toBe(false);
+      expect(fixture.splitPane).not.toHaveBeenCalled();
+      expect(fixture.attach).not.toHaveBeenCalled();
+    }
+
     it("does not resurrect a child deleted while ownership resolution is pending", async () => {
       const fixture = createFixture();
       const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
@@ -302,6 +363,97 @@ describe("createPaneOrchestrator", () => {
         "Pre-registration deletion prevented child registration",
         expect.objectContaining({ sessionId: CHILD_ID }),
       );
+    });
+
+    it("does not register a child if its parent becomes terminal during ownership resolution", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
+
+      // Work can arrive while the asynchronous ownership check is in flight.
+      await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+      expect(fixture.registry.transitionTo(PARENT_ID, "closed")).toBe(true);
+
+      resolveOwnership(true);
+      await created;
+
+      expectParentCloseToBlockChildRegistration(fixture);
+    });
+
+    it("does not start ownership resolution for a child of a deleted parent", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      fixture.registry.setCloseReason(PARENT_ID, "deleted");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+
+      await fixture.orchestrator.handleEvent(createdEvent(CHILD_ID, PARENT_ID));
+
+      expect(fixture.isOwnedChild).not.toHaveBeenCalled();
+      expect(fixture.registry.has(CHILD_ID)).toBe(false);
+      expect(fixture.splitPane).not.toHaveBeenCalled();
+    });
+
+    it("does not register a child under a deleted parent after ownership resolution finishes", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
+      await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+
+      fixture.registry.setCloseReason(PARENT_ID, "deleted");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+      resolveOwnership(true);
+      await created;
+
+      expectParentCloseToBlockChildRegistration(fixture);
+    });
+
+    it("does not split queued work under a deleted parent", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      await registerChild(fixture, "child-one");
+      await registerChild(fixture, "child-two");
+
+      let releaseAttach: ((attached: boolean) => void) | undefined;
+      let notifyAttachStarted!: () => void;
+      const attachStarted = new Promise<void>((resolve) => {
+        notifyAttachStarted = resolve;
+      });
+      fixture.attach.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseAttach = resolve;
+            notifyAttachStarted();
+          }),
+      );
+
+      const firstSpawn = fixture.orchestrator.handleEvent(activityEvent("child-one"));
+      await attachStarted;
+      const queuedSpawn = fixture.orchestrator.handleEvent(activityEvent("child-two"));
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+
+      fixture.registry.setCloseReason(PARENT_ID, "deleted");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+      releaseAttach?.(true);
+      await Promise.all([firstSpawn, queuedSpawn]);
+
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+      expect(fixture.registry.get("child-two")?.state).toBe("failed");
+      expect(fixture.registry.get("child-two")?.failureReason).toBe("parent_terminal");
+    });
+
+    it("keeps a child eligible with an idle-closing parent", async () => {
+      const fixture = createFixture();
+      expect(fixture.registry.register(PARENT_ID, "ses_outer")).toBe(true);
+      fixture.registry.setCloseReason(PARENT_ID, "idle");
+      expect(fixture.registry.transitionTo(PARENT_ID, "closing")).toBe(true);
+
+      await registerChild(fixture, "idle-child");
+      await fixture.orchestrator.handleEvent(activityEvent("idle-child"));
+
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+      expect(fixture.attach).toHaveBeenCalledTimes(1);
+      expect(fixture.registry.get("idle-child")?.state).toBe("attached");
     });
 
     it("does not start another ownership resolution for duplicate create while one is pending", async () => {
@@ -539,17 +691,50 @@ describe("createPaneOrchestrator", () => {
     });
   });
 
-  it("closes only the new pane when the attach fails", async () => {
+  it("uses rollback close only for the new pane when attach fails", async () => {
     const fixture = createFixture();
     fixture.attach.mockResolvedValue(false);
     await attachChild(fixture);
 
-    expect(fixture.closePane).toHaveBeenCalledTimes(1);
-    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.rollbackPane).toHaveBeenCalledTimes(1);
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.closePane).not.toHaveBeenCalled();
     expect(fixture.registry.get(CHILD_ID)).toMatchObject({
       state: "failed",
       failureReason: "attach_failed",
     });
+  });
+
+  it("uses rollback close when deletion arrives while split is in flight", async () => {
+    const fixture = createFixture();
+    let resolveSplit: ((paneId: string | null) => void) | undefined;
+    fixture.splitPane.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSplit = resolve;
+        }),
+    );
+    await registerOwnedChild(fixture);
+
+    const spawning = fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await vi.waitFor(() => expect(fixture.splitPane).toHaveBeenCalledTimes(1));
+    const deleting = fixture.orchestrator.handleEvent(deletedEvent(CHILD_ID));
+    resolveSplit?.(NEW_PANE_ID);
+    await Promise.all([spawning, deleting]);
+
+    expect(fixture.attach).not.toHaveBeenCalled();
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.closePane).not.toHaveBeenCalled();
+  });
+
+  it("keeps ordinary close for a child deleted after attach succeeds", async () => {
+    const fixture = createFixture();
+    await attachChild(fixture);
+
+    await fixture.orchestrator.handleEvent(deletedEvent(CHILD_ID));
+
+    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.rollbackPane).not.toHaveBeenCalled();
   });
 
   it("splits on each status value that indicates active work", async () => {
@@ -615,7 +800,7 @@ describe("createPaneOrchestrator", () => {
     expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
   });
 
-  it("closes a pane created after the session is deleted while spawning", async () => {
+  it("rolls back a pane created after the session is deleted while spawning", async () => {
     const fixture = createFixture();
     await registerOwnedChild(fixture);
 
@@ -639,7 +824,7 @@ describe("createPaneOrchestrator", () => {
     releaseSplit?.(NEW_PANE_ID);
     await spawning;
 
-    expect(fixture.closePane).toHaveBeenCalledWith(NEW_PANE_ID);
+    expect(fixture.rollbackPane).toHaveBeenCalledWith(NEW_PANE_ID);
     expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
   });
 
@@ -1192,6 +1377,23 @@ describe("createPaneOrchestrator", () => {
 
       expect(fixture.splitPane).toHaveBeenCalledTimes(2);
       expect(fixture.registry.get("ses_childB")?.state).toBe("attached");
+    });
+
+    it("keeps capacity occupied when attach fails and rollback cannot close the spawned pane", async () => {
+      const fixture = createFixture({ maxPanes: 1 });
+      fixture.attach.mockResolvedValueOnce(false);
+      fixture.rollbackPane.mockResolvedValueOnce(false);
+
+      await attachChildById(fixture, "ses_orphaned");
+      expect(fixture.registry.get("ses_orphaned")?.state).toBe("failed");
+
+      await attachChildById(fixture, "ses_childB");
+
+      expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+      expect(fixture.registry.get("ses_childB")).toMatchObject({
+        state: "ignored",
+        failureReason: "capacity_limit",
+      });
     });
 
     it("leaves the ignored child session untouched in Herdr", async () => {
@@ -1877,7 +2079,7 @@ describe("createPaneOrchestrator", () => {
       });
     });
 
-    it("closes a newly split pane when deletion arrives during a reopen spawn", async () => {
+    it("rolls back a newly split pane when deletion arrives during a reopen spawn", async () => {
       const fixture = createFixture();
       stageReopenableWithoutPaneLocal(fixture);
 
@@ -1899,7 +2101,7 @@ describe("createPaneOrchestrator", () => {
       releaseReopenSplit?.("pane-reopen");
       await Promise.all([reopening, deletion]);
 
-      expect(fixture.closePane).toHaveBeenCalledWith("pane-reopen");
+      expect(fixture.rollbackPane).toHaveBeenCalledWith("pane-reopen");
       expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
     });
 

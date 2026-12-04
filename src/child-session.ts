@@ -23,6 +23,13 @@ export interface ChildSession {
   readonly updatedAt: number;
 }
 
+/** A parent is terminal only once its lifecycle ended or deletion made close permanent. */
+export function isTerminalChildParent(parent: ChildSession | undefined): boolean {
+  if (!parent) return false;
+  if (parent.state === "closing") return parent.closeReason === "deleted";
+  return parent.state === "closed" || parent.state === "ignored" || parent.state === "failed";
+}
+
 export interface ChildSessionRegistry {
   register(sessionId: string, parentId: string): boolean;
   get(sessionId: string): ChildSession | undefined;
@@ -37,6 +44,20 @@ export interface ChildSessionRegistry {
   setFailureReason(sessionId: string, reason: string): void;
   listActive(): readonly ChildSession[];
   listByState(state: ChildSessionState): readonly ChildSession[];
+  /** Reserve one slot in the owner-generation's child-pane capacity ledger. */
+  reservePaneCapacity(sessionId: string, maxPanes: number): boolean;
+  /** True only while at least one spawn owns a reservation awaiting a split. */
+  hasPaneCapacityReservation(): boolean;
+  /** Replace a spawn reservation with the pane created by that spawn. */
+  trackPaneCapacity(sessionId: string, paneId: string): void;
+  /** Release a spawn reservation when no pane was created. */
+  releasePaneCapacityReservation(sessionId: string): void;
+  /** Release a tracked pane only after Herdr confirms it is closed. */
+  releasePaneCapacity(paneId: string): void;
+  /** Retain capacity for a split whose outcome is unknown and has no pane ID. */
+  retainUnknownPaneCapacity(): void;
+  /** Number of reservations, tracked panes and unresolved split outcomes. */
+  paneCapacityCount(): number;
   /** Store the pending timer handle for a session, replacing any previous one. */
   setTimer(sessionId: string, timer: SessionTimer): void;
   /** Return the pending timer handle for a session, if any. */

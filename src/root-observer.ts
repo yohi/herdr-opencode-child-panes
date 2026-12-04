@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import type { RootObservation } from "./ownership-guard.js";
+import { canonicalServerUrl } from "./server-url.js";
 import type { PaneInfo } from "./types.js";
 
 export { buildPassiveTuiCommand, createPassiveManagement } from "./passive-attach.js";
@@ -60,7 +61,8 @@ export function createRootObserver(input: {
       )
         return;
       return {
-        server,
+        // The binding keeps the canonical form so every later identity comparison agrees.
+        server: { ...server, urls: server.urls.map((url) => canonicalServerUrl(url) ?? url) },
         route: route.sessionID,
         session: { id: session.id, created: session.time.created, parent: null },
         pane: {

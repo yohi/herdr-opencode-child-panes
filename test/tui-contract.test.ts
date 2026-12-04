@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import type { Plugin } from "@opencode/plugin/tui";
+import { describe, expect, it, vi } from "vitest";
 import tuiPlugin from "../src/tui.js";
 
 const root = resolve(import.meta.dirname, "..");
@@ -12,9 +13,22 @@ describe("OpenCode 2.3.2 TUI plugin contract", () => {
     expect(tuiPlugin).not.toHaveProperty("server");
   });
 
-  it("is an inert fail-closed placeholder that performs no operations", () => {
-    const result = tuiPlugin.setup();
-    expect(result).toBeUndefined();
+  it("does nothing and holds nothing when the host prerequisites are absent", async () => {
+    vi.stubEnv("HERDR_ENV", "");
+    vi.stubEnv("HERDR_CHILD_PANES_PASSIVE", undefined as unknown as string);
+    try {
+      const accesses: string[] = [];
+      const context = new Proxy({} as Plugin.Context, {
+        get(_target, property) {
+          accesses.push(String(property));
+          throw new Error(`unexpected context access: ${String(property)}`);
+        },
+      });
+      expect(await tuiPlugin.setup(context)).toBeUndefined();
+      expect(accesses).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("maps the ./tui subpath in package.json", () => {

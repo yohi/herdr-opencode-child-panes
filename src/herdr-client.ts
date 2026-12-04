@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
 import { z } from "zod";
 import type { Logger } from "./logger.js";
 import { type MutationResult, classifyMutation } from "./mutation-result.js";
+import { runCommand } from "./run-command.js";
 import { paneInfoResponseSchema, paneLayoutSchema, splitPaneResponseSchema } from "./schemas.js";
 import type {
   HerdrClient,
@@ -42,21 +42,12 @@ export type Runner = (
   timeoutMs: number,
 ) => Promise<string>;
 
-async function defaultRunner(
+function defaultRunner(
   herdrPath: string,
   argv: readonly string[],
   timeoutMs: number,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(herdrPath, [...argv], { encoding: "utf8", timeout: timeoutMs }, (error, stdout) => {
-      if (error) {
-        Object.assign(error, { stdout });
-        reject(error);
-        return;
-      }
-      resolve(stdout);
-    });
-  });
+  return runCommand(herdrPath, argv, timeoutMs);
 }
 
 type TypedMutation = {
@@ -89,14 +80,21 @@ function confirmedMissing(error: unknown): boolean {
     !(error instanceof Error) ||
     !("code" in error) ||
     error.code !== 1 ||
-    !("stdout" in error) ||
-    typeof error.stdout !== "string" ||
     ("signal" in error && error.signal) ||
     ("killed" in error && error.killed)
   )
     return false;
+  // Herdr 0.9.4 prints the structured error on standard error; stdout is checked first
+  // only so a runner that reports it there keeps working.
+  const streams = ["stdout", "stderr"].map((key) =>
+    key in error && typeof (error as Record<string, unknown>)[key] === "string"
+      ? ((error as Record<string, unknown>)[key] as string)
+      : "",
+  );
+  const body = streams.find((text) => text.trim() !== "");
+  if (body === undefined) return false;
   try {
-    const parsed: unknown = JSON.parse(error.stdout);
+    const parsed: unknown = JSON.parse(body);
     return z
       .object({
         id: z.string().min(1),

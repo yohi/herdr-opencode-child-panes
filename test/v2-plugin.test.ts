@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createChildSessionRegistry } from "../src/child-session-registry.js";
 import plugin, { setupV2 } from "../src/index.js";
-import type { HerdrClient } from "../src/types.js";
 import type { V2Event } from "../src/v2-events.js";
 import type { V2PluginContext } from "../src/v2-plugin.js";
 
 const directory = "/project";
-const URL_VALUE = "http://localhost:4096";
+const ENV_KEYS = [
+  "HERDR_ENV",
+  "HERDR_PANE_ID",
+  "HERDR_CHILD_PANES",
+  "HERDR_CHILD_PANES_SERVER_URL",
+] as const;
+const originalEnv = new Map<(typeof ENV_KEYS)[number], string | undefined>();
 
-function context(events: V2Event[], serverUrl?: unknown, subscribeSpy = vi.fn()) {
+function context(events: V2Event[] = [], serverUrl?: unknown) {
+  const subscribeSpy = vi.fn();
   const ctx: V2PluginContext = {
     location: { directory },
     options: serverUrl === undefined ? {} : { serverUrl },
@@ -17,14 +22,7 @@ function context(events: V2Event[], serverUrl?: unknown, subscribeSpy = vi.fn())
         subscribeSpy(options);
         return {
           async *[Symbol.asyncIterator]() {
-            for (const event of events) {
-              if (options?.signal?.aborted) return;
-              yield event;
-            }
-            if (options?.signal?.aborted) return;
-            await new Promise<void>((resolve) => {
-              options?.signal?.addEventListener("abort", () => resolve(), { once: true });
-            });
+            for (const event of events) yield event;
           },
         };
       },
@@ -33,91 +31,77 @@ function context(events: V2Event[], serverUrl?: unknown, subscribeSpy = vi.fn())
   return { ctx, subscribeSpy };
 }
 
-describe("V2 dedicated plugin setup", () => {
+const childEvents: V2Event[] = [
+  {
+    type: "session.created",
+    data: { sessionID: "ses_child", parentID: "ses_root", location: { directory } },
+  },
+  { type: "session.execution.started", data: { sessionID: "ses_child" } },
+];
+
+describe("legacy server plugin entry (retired)", () => {
   beforeEach(() => {
+    originalEnv.clear();
+    for (const key of ENV_KEYS) originalEnv.set(key, process.env[key]);
     process.env.HERDR_ENV = "1";
     process.env.HERDR_PANE_ID = "pane-root";
+    process.env.HERDR_CHILD_PANES_SERVER_URL = "http://localhost:4096";
     Reflect.deleteProperty(process.env, "HERDR_CHILD_PANES");
-    Reflect.deleteProperty(process.env, "HERDR_CHILD_PANES_SERVER_URL");
   });
   afterEach(() => {
-    Reflect.deleteProperty(process.env, "HERDR_ENV");
-    Reflect.deleteProperty(process.env, "HERDR_PANE_ID");
-    Reflect.deleteProperty(process.env, "HERDR_CHILD_PANES");
-    Reflect.deleteProperty(process.env, "HERDR_CHILD_PANES_SERVER_URL");
+    for (const key of ENV_KEYS) {
+      const value = originalEnv.get(key);
+      if (value === undefined) Reflect.deleteProperty(process.env, key);
+      else process.env[key] = value;
+    }
+    originalEnv.clear();
     vi.restoreAllMocks();
   });
 
-  it("exports only a V2 setup function to the host", () => {
+  it("still exports only a V2 setup function to the host", () => {
     expect(plugin).toEqual({ id: "herdr-opencode-child-panes", setup: setupV2 });
     expect(plugin).not.toHaveProperty("server");
   });
 
-  it("does not subscribe without Herdr prerequisites", async () => {
-    Reflect.deleteProperty(process.env, "HERDR_ENV");
-    const { ctx, subscribeSpy } = context([], URL_VALUE);
-    const cleanup = await setupV2(ctx);
-    expect(subscribeSpy).not.toHaveBeenCalled();
-    await cleanup();
+  it("never subscribes to events or manages panes, whatever the configuration", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const serverUrl of ["http://localhost:4096", undefined, "file:///forbidden"]) {
+      const { ctx, subscribeSpy } = context(childEvents, serverUrl);
+      if (serverUrl === undefined) expect(ctx.options).not.toHaveProperty("serverUrl");
+      const cleanup = await setupV2(ctx);
+      expect(subscribeSpy).not.toHaveBeenCalled();
+      await cleanup();
+      await cleanup();
+    }
   });
 
-  it("fails closed and warns exactly once when URL is missing/invalid", async () => {
+  it("points the user at the native TUI plugin with one constant warning per setup", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const a = context([]);
-    await (await setupV2(a.ctx))();
-    expect(a.subscribeSpy).not.toHaveBeenCalled();
+    await (await setupV2(context().ctx))();
     expect(warn).toHaveBeenCalledTimes(1);
-    const b = context([], "file:///tmp/forbidden");
-    await (await setupV2(b.ctx))();
-    expect(b.subscribeSpy).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain("forbidden");
+    const text = String(warn.mock.calls[0][0]);
+    expect(text).toContain("no longer manages panes");
+    expect(text).toContain("./tui");
+    // The configured URL is never echoed.
+    expect(text).not.toContain("localhost:4096");
   });
 
-  it("uses explicit server URL over environment, and consumes owned child events", async () => {
-    process.env.HERDR_CHILD_PANES_SERVER_URL = "http://wrong.invalid:9001";
-    const registry = createChildSessionRegistry();
-    const commands: string[] = [];
-    const client: HerdrClient = {
-      getPane: vi.fn().mockImplementation(async (id: string) => ({
-        pane_id: id,
-        agent_session: { agent: "opencode", value: id === "pane-root" ? "ses_root" : "ses_child" },
-      })),
-      getPaneLayout: vi.fn().mockResolvedValue(null),
-      splitPane: vi.fn().mockResolvedValue("pane-child"),
-      resizePane: vi.fn().mockResolvedValue(true),
-      runInPane: vi.fn().mockImplementation(async (_id: string, command: string) => {
-        commands.push(command);
-        return true;
-      }),
-      closePane: vi.fn().mockResolvedValue(true),
-    };
-    const { ctx, subscribeSpy } = context(
-      [
-        {
-          type: "session.created",
-          data: { sessionID: "ses_child", parentID: "ses_root", location: { directory } },
-        },
-        { type: "session.execution.started", data: { sessionID: "ses_child" } },
-        { type: "session.status", data: { sessionID: "ses_child", status: { type: "idle" } } },
-      ],
-      URL_VALUE,
-    );
-    const cleanup = await setupV2(ctx, { registry, herdrClient: client });
-    await vi.waitFor(() => expect(commands.length).toBe(1));
-    expect(subscribeSpy).toHaveBeenCalledTimes(1);
-    expect(commands[0]).toContain("--server 'http://localhost:4096/'");
-    expect(commands[0]).not.toContain("wrong.invalid");
-    expect(registry.get("ses_child")?.state).toBe("idle_pending");
-    await cleanup();
+  it("accepts but ignores the retired herdrClient options argument", async () => {
+    const { ctx, subscribeSpy } = context(childEvents);
+    const herdrClient = { mutate: vi.fn() };
+    const cleanup = await setupV2(ctx, { herdrClient });
+    expect(subscribeSpy).not.toHaveBeenCalled();
+    expect(herdrClient.mutate).not.toHaveBeenCalled();
     await cleanup();
   });
 
-  it("falls back to the configured environment server URL", async () => {
-    process.env.HERDR_CHILD_PANES_SERVER_URL = URL_VALUE;
-    const { ctx, subscribeSpy } = context([]);
-    const cleanup = await setupV2(ctx);
-    expect(subscribeSpy).toHaveBeenCalledOnce();
-    await cleanup();
+  it("stays silent when it would not have activated anyway", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    Reflect.deleteProperty(process.env, "HERDR_ENV");
+    await (await setupV2(context().ctx))();
+    process.env.HERDR_ENV = "1";
+    process.env.HERDR_CHILD_PANES = "false";
+    await (await setupV2(context().ctx))();
+    expect(warn).not.toHaveBeenCalled();
   });
 });

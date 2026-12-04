@@ -8,6 +8,7 @@ import {
   decodePassiveTarget,
   decodePassiveTargetShape,
 } from "./passive-target.js";
+import { canonicalServerUrl } from "./server-url.js";
 
 type Context = Plugin.Context;
 type Session = Awaited<ReturnType<Context["client"]["session"]["get"]>>;
@@ -59,6 +60,8 @@ export interface ChildStatus {
 }
 const confirmedResults = new WeakMap<object, string>();
 const statusUpdates = new WeakMap<object, Promise<void>>();
+
+export type ChildStatusPublishOutcome = "active" | "route-only" | "cleared" | "failed";
 
 /** Only an unmodified local result from successful post-navigation checks can be published. */
 export function createChildCompletion(result: PassiveSessionResult): ChildCompletion | undefined {
@@ -125,7 +128,7 @@ async function observe(
   requireCondition(
     info.pid === target.server.pid &&
       info.version === target.server.version &&
-      info.urls[0] === target.server.canonicalUrl,
+      canonicalServerUrl(info.urls[0]) === target.server.canonicalUrl,
     "server-mismatch",
   );
   const context = input.paneContext;
@@ -228,14 +231,23 @@ export function observeActiveTarget(
 }
 
 /**
- * Caller schedules this heartbeat. An unsuccessful current observation attempts
- * to clear the old notification; otherwise its short TTL bounds staleness.
+ * Caller schedules this heartbeat. An unsuccessful observation publishes only
+ * a route hint (never child evidence), or clears it when no session is routed.
  */
 export function publishChildStatus(
   result: PassiveSessionResult,
   supplied: PassiveSessionInput,
   write: (status: ChildStatus | undefined) => Promise<void>,
 ): Promise<boolean> {
+  return publishChildStatusOutcome(result, supplied, write).then((outcome) => outcome === "active");
+}
+
+/** Distinguishes an observed route hint from an active child-evidence pulse. */
+export function publishChildStatusOutcome(
+  result: PassiveSessionResult,
+  supplied: PassiveSessionInput,
+  write: (status: ChildStatus | undefined) => Promise<void>,
+): Promise<ChildStatusPublishOutcome> {
   const previous = statusUpdates.get(result) ?? Promise.resolve();
   const update = previous.then(() => publishChildStatusNow(result, supplied, write));
   statusUpdates.set(
@@ -252,15 +264,21 @@ async function publishChildStatusNow(
   result: PassiveSessionResult,
   supplied: PassiveSessionInput,
   write: (status: ChildStatus | undefined) => Promise<void>,
-): Promise<boolean> {
+): Promise<ChildStatusPublishOutcome> {
+  let routeTarget: PassiveTarget | undefined;
+  let routeInput: PassiveSessionInput | undefined;
+  let allowRouteHint = false;
   try {
     requireCondition(
       result.status === "attached" && confirmedResults.get(result) === JSON.stringify(result),
       "unconfirmed",
     );
     const target = structuredClone(result.target);
+    routeTarget = target;
     const input = { ...supplied, paneContext: { ...supplied.paneContext } };
+    routeInput = input;
     requireCondition(input.passive.passive, "not-passive");
+    allowRouteHint = true;
     const current = input.router.current();
     requireCondition(
       current.type === "session" && current.sessionID === target.child.sessionId,
@@ -280,14 +298,31 @@ async function publishChildStatusNow(
       observedAt,
       expiresAt: observedAt + 5_000,
     });
-    return true;
+    return "active";
   } catch {
     try {
+      const current = allowRouteHint ? routeInput?.router.current() : undefined;
+      if (
+        routeTarget &&
+        current?.type === "session" &&
+        current.sessionID.length > 0 &&
+        current.sessionID.length <= 1_024
+      ) {
+        const observedAt = Date.now();
+        await write({
+          version: 1,
+          target: routeTarget,
+          routeSessionId: current.sessionID,
+          observedAt,
+          expiresAt: observedAt + 5_000,
+        });
+        return "route-only";
+      }
       await write(undefined);
+      return "cleared";
     } catch {
-      /* TTL still bounds stale notification. */
+      return "failed";
     }
-    return false;
   }
 }
 

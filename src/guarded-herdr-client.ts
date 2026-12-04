@@ -113,6 +113,13 @@ export interface ChildEvidence {
   readonly valid: boolean;
 }
 
+type RollbackSplitProof = {
+  readonly split: MutationResult<TypedMutationEvidence>;
+  readonly snapshot: string;
+  readonly pane: Pick<ChildEvidence, "terminalId" | "workspaceId" | "tabId">;
+  readonly beforeDispatch?: () => Promise<boolean>;
+};
+
 export function createTargetGuardedHerdrClient(deps: {
   readonly owner: Owner;
   readonly client: TypedClient;
@@ -127,6 +134,45 @@ export function createTargetGuardedHerdrClient(deps: {
   const requests = new Set<Promise<unknown>>();
   let shutdownPromise: Promise<"released" | "retained" | "pending"> | undefined;
   const root = deps.owner.binding.pane;
+  const rollbackRequests = new WeakMap<object, RollbackSplitProof>();
+  function verifiedRollbackSplit(
+    split: MutationResult<TypedMutationEvidence>,
+    paneId: string,
+  ): RollbackSplitProof | undefined {
+    if (
+      !isVerifiedGuardedSplit(deps.owner, split) ||
+      split.status !== "applied" ||
+      split.value.kind !== "split"
+    )
+      return;
+    const pane = split.value.pane;
+    if (pane?.pane_id !== paneId || !pane.terminal_id || !pane.workspace_id || !pane.tab_id) return;
+    return {
+      split,
+      snapshot: JSON.stringify(split),
+      pane: {
+        terminalId: pane.terminal_id,
+        workspaceId: pane.workspace_id,
+        tabId: pane.tab_id,
+      },
+    };
+  }
+  function rollbackSplitStillValid(proof: RollbackSplitProof, paneId: string): boolean {
+    if (
+      !isVerifiedGuardedSplit(deps.owner, proof.split) ||
+      JSON.stringify(proof.split) !== proof.snapshot ||
+      proof.split.status !== "applied" ||
+      proof.split.value.kind !== "split"
+    )
+      return false;
+    const pane = proof.split.value.pane;
+    return (
+      pane?.pane_id === paneId &&
+      pane.terminal_id === proof.pane.terminalId &&
+      pane.workspace_id === proof.pane.workspaceId &&
+      pane.tab_id === proof.pane.tabId
+    );
+  }
   async function authValid(auth: AuthRequest | undefined): Promise<boolean> {
     if (!auth || typeof auth.profile !== "string" || typeof auth.observe !== "function")
       return false;
@@ -142,8 +188,10 @@ export function createTargetGuardedHerdrClient(deps: {
       return false;
     }
   }
-  async function child(paneId: string): Promise<ChildEvidence | undefined> {
-    const proof = await deps.childEvidence(paneId);
+  function validateTargetEvidence(
+    proof: ChildEvidence | undefined,
+    paneId: string,
+  ): ChildEvidence | undefined {
     if (
       !proof ||
       proof.valid !== true ||
@@ -169,6 +217,9 @@ export function createTargetGuardedHerdrClient(deps: {
     )
       return;
     return structuredClone(proof);
+  }
+  async function child(paneId: string): Promise<ChildEvidence | undefined> {
+    return validateTargetEvidence(await deps.childEvidence(paneId), paneId);
   }
   async function targetMatches(
     paneId: string,
@@ -241,12 +292,44 @@ export function createTargetGuardedHerdrClient(deps: {
       }
       return shutdownPromise;
     },
+    executeRollbackClose(
+      input: { readonly kind: "close"; readonly paneId: string; readonly generation: string },
+      split: MutationResult<TypedMutationEvidence>,
+      beforeDispatch?: () => Promise<boolean>,
+    ): Promise<MutationResult<TypedMutationEvidence>> {
+      if (beforeDispatch !== undefined && typeof beforeDispatch !== "function")
+        return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+      // Reject a runtime accessor before it can return different operations at
+      // the check and capture boundaries.
+      if (!input || typeof input !== "object") {
+        return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+      }
+      let request: typeof input;
+      try {
+        const kind = Object.getOwnPropertyDescriptor(input, "kind");
+        if (!kind || !("value" in kind) || kind.value !== "close")
+          return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+        request = structuredClone(input);
+      } catch {
+        return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+      }
+      // Validate and authorize only the captured request, never the caller-owned
+      // object. Accessors on other fields may also have affected its snapshot.
+      if (request.kind !== "close")
+        return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+      const rollback = verifiedRollbackSplit(split, request.paneId);
+      if (!rollback) return Promise.resolve({ status: "rejected", reason: "rollback-invalid" });
+      rollbackRequests.set(request, beforeDispatch ? { ...rollback, beforeDispatch } : rollback);
+      return this.execute(request);
+    },
     execute(
       input: Parameters<TypedClient["mutate"]>[0] & { readonly generation: string },
       authority?: StartupAuthority,
       auth?: AuthRequest,
       requireAuth = false,
     ): Promise<MutationResult<TypedMutationEvidence>> {
+      const rollback = rollbackRequests.get(input as object);
+      if (rollback) rollbackRequests.delete(input as object);
       // The caller keeps ownership of the object it passed; capture it
       // synchronously so a later mutation cannot change the matched target or
       // the dispatched content.
@@ -269,9 +352,15 @@ export function createTargetGuardedHerdrClient(deps: {
             authority &&
             checkStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile);
           if (authority && !startup) return { status: "rejected", reason: "startup-invalid" };
-          const proof =
-            authority || captured.paneId === root.paneId ? undefined : await child(captured.paneId);
-          const paneProof = startup?.pane ?? proof;
+          const getProof = child;
+          if (rollback && !rollbackSplitStillValid(rollback, captured.paneId))
+            return { status: "rejected", reason: "rollback-invalid" };
+          const proof = rollback
+            ? undefined
+            : authority || captured.paneId === root.paneId
+              ? undefined
+              : await getProof(captured.paneId);
+          const paneProof = startup?.pane ?? rollback?.pane ?? proof;
           if (
             (captured.paneId !== root.paneId && !paneProof) ||
             !(await targetMatches(captured.paneId, paneProof)) ||
@@ -283,9 +372,10 @@ export function createTargetGuardedHerdrClient(deps: {
             return { status: "rejected", reason: "marker-unavailable" };
           let settled = false;
           try {
-            const fresh = proof && (await child(captured.paneId));
+            const fresh = proof && (await getProof(captured.paneId));
             if (
               !(await deps.owner.validate(captured.generation)) ||
+              (rollback && !rollbackSplitStillValid(rollback, captured.paneId)) ||
               (proof && !sameChildIdentity(fresh, proof)) ||
               !(await targetMatches(captured.paneId, paneProof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
@@ -306,9 +396,28 @@ export function createTargetGuardedHerdrClient(deps: {
               !(await deps.owner.validate(captured.generation)) ||
               stopping ||
               !deps.owner.isAccepting() ||
+              (rollback && !rollbackSplitStillValid(rollback, captured.paneId)) ||
               (proof && proof.expiresAt <= Date.now())
             )
               return { status: "rejected", reason: "precondition-lost" };
+            if (rollback?.beforeDispatch) {
+              let allowed = false;
+              try {
+                allowed = await rollback.beforeDispatch();
+              } catch {
+                /* An unavailable final observation is a known no-dispatch rejection. */
+              }
+              if (
+                !allowed ||
+                stopping ||
+                !deps.owner.isAccepting() ||
+                !rollbackSplitStillValid(rollback, captured.paneId) ||
+                (proof && proof.expiresAt <= Date.now())
+              ) {
+                settled = true;
+                return { status: "rejected", reason: "precondition-lost" };
+              }
+            }
             if (
               authority &&
               !consumeStartupAuthority(deps.owner, authority, captured, capturedAuth?.profile)
@@ -338,6 +447,7 @@ export function createTargetGuardedHerdrClient(deps: {
             });
             if (
               !(await deps.owner.validate(captured.generation)) ||
+              (rollback && !rollbackSplitStillValid(rollback, captured.paneId)) ||
               ((captured.kind !== "close" || result.status !== "applied") &&
                 !(await targetMatches(captured.paneId, paneProof))) ||
               (captured.kind === "close" &&
@@ -348,7 +458,7 @@ export function createTargetGuardedHerdrClient(deps: {
               // generation and verified pane absence (B01 result contract, F-002).
               ((captured.kind !== "close" || result.status !== "applied") &&
                 proof &&
-                !sameChildIdentity(await child(captured.paneId), proof)) ||
+                !sameChildIdentity(await getProof(captured.paneId), proof)) ||
               (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
               !(await deps.owner.validate(captured.generation))
             )

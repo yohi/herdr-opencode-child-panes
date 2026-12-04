@@ -638,6 +638,38 @@ describe.skipIf(process.platform !== "linux")(
         { observe: async () => current },
       );
     });
+    it("rejects rollback requests whose kind changes through an accessor", async () => {
+      await withOwner("target-rollback-accessor-", async ({ owner }) => {
+        const runner = vi.fn<Runner>(async (_path, args) => {
+          if (args[1] === "get")
+            return JSON.stringify({
+              result: { pane: args[2] === "root-pane" ? rootPane : childPane },
+            });
+          if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+          if (args[1] === "run") return "";
+          throw new Error("unexpected");
+        });
+        const guard = createGuard(owner, runner);
+        const split = await guard.execute(splitInput(owner));
+        expect(split.status).toBe("applied");
+
+        let kindReads = 0;
+        const input = Object.defineProperties(
+          { paneId: "child", generation: owner.generation, command: "echo unauthorized" },
+          {
+            kind: {
+              enumerable: true,
+              get: () => (kindReads++ === 0 ? "close" : "run"),
+            },
+          },
+        );
+        const result = await guard.executeRollbackClose(input as never, split);
+
+        expect(result.status).toBe("rejected");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(0);
+        expect(runner.mock.calls.filter((call) => call[1][1] === "close")).toHaveLength(0);
+      });
+    });
     it("never calls a failed child read a successful close", async () => {
       await withOwner("target-close-unknown-", async ({ owner }) => {
         let dispatched = false;
@@ -761,6 +793,51 @@ describe.skipIf(process.platform !== "linux")(
         bridge.open(rootPaneReply);
         expect((await operation).status).toBe("rejected");
         expect(runner.mock.calls.filter((call) => call[1][1] === "split")).toHaveLength(0);
+      });
+    });
+    it("does not dispatch rollback close when shutdown starts during final validation", async () => {
+      await withOwner("target-rollback-stop-", async ({ owner }) => {
+        let closeDispatches = 0;
+        const runner = vi.fn<Runner>(async (_path, args) => {
+          if (args[1] === "get")
+            return JSON.stringify({
+              result: { pane: args[2] === "root-pane" ? rootPane : childPane },
+            });
+          if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+          if (args[1] === "close") {
+            closeDispatches += 1;
+            return JSON.stringify({ result: { type: "ok" } });
+          }
+          throw new Error("unexpected");
+        });
+        const guard = createGuard(owner, runner);
+        const split = await guard.execute(splitInput(owner));
+        expect(split.status).toBe("applied");
+
+        let releaseValidation!: () => void;
+        const validationHeld = new Promise<void>((resolve) => {
+          releaseValidation = resolve;
+        });
+        let notifyValidationStarted!: () => void;
+        const validationStarted = new Promise<void>((resolve) => {
+          notifyValidationStarted = resolve;
+        });
+        const rollback = guard.executeRollbackClose(
+          { kind: "close", paneId: "child", generation: owner.generation },
+          split,
+          async () => {
+            notifyValidationStarted();
+            await validationHeld;
+            return true;
+          },
+        );
+        await validationStarted;
+        const shutdown = guard.shutdown();
+        releaseValidation();
+
+        expect((await rollback).status).toBe("rejected");
+        expect(closeDispatches).toBe(0);
+        await shutdown;
       });
     });
     it("does not release the owner while a queued request is still in preflight", async () => {

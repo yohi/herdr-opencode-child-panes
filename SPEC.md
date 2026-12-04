@@ -194,14 +194,18 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - The number of concurrently managed child panes is capped by `HERDR_CHILD_PANES_MAX` (default `4`).
 - A creation request that would exceed the cap transitions the session to `ignored` with reason `capacity_limit`. The child session itself is unaffected; only visualization is skipped.
 - A reopen attempt that would exceed the cap leaves the session in `reopenable`; it does not set `failureReason` and does not transition to `ignored`. A later work signal retries when capacity is available.
-- Capacity is counted from `registry.listActive()` sessions whose `session.paneId` is defined. A `reopenable` session owns no pane and therefore contributes zero to capacity.
-- Creation and close operations are serialized through the internal queue, so concurrent events cannot overshoot the limit.
+- Capacity is counted by one owner-generation registry ledger shared by the orchestrator and guarded adapter. It includes spawn reservations, every pane returned by a split (including attach-in-progress and isolated panes), panes whose close is unconfirmed, and split operations with unknown outcomes.
+- A spawn reservation becomes a pane slot as soon as a split returns a pane ID. Only a confirmed Herdr close releases that pane slot. A failed attach or close does not release capacity merely because its child session becomes terminal or loses `paneId`.
+- A `reopenable` session owns no pane after confirmed close and therefore contributes zero capacity; its next spawn reserves a new slot.
+- Creation and close operations are serialized through the internal queue, and reservations are claimed synchronously before enqueueing, so concurrent events cannot overshoot the limit.
 
 ## 7. Failure and degradation semantics
 
 - Split failure: the session moves to `failed`. The child session continues running; only visualization is lost.
-- Attach failure: the just-split pane is closed to avoid leaving an orphan pane, then the session moves to `failed`.
-- Close failure: retried with bounded backoff. After retries are exhausted, the session moves to `failed` with reason `close_failed`. No reopen is attempted.
+- Attach failure: the just-split pane is closed when the guarded close can be confirmed, then the session moves to `failed`. If the close cannot be confirmed, the pane remains untouched and continues to occupy capacity.
+- Close failure: retried with bounded backoff. After retries are exhausted, the session moves to `failed` with reason `close_failed`; the pane continues to occupy capacity. No reopen is attempted.
+- Unknown split outcome: the guard remains quarantined and an unresolved capacity slot is retained for the rest of that owner generation.
+- Owner-generation handoff: when shutdown cannot provide authoritative evidence that no panes remain, the existing Recovery Marker is retained. A later generation is denied rather than taking over with an unresolved pane. This remains fail-closed after normal disposal and does not use a cross-generation pane database.
 - Reopen capacity pressure: the session remains `reopenable`; a later work signal retries when capacity is available.
 - Queue unavailability during reopen handoff: if the queue is disposed before the successor spawn begins, the reservation is released and the session transitions to `failed` with reason `spawn_failed`.
 - A Herdr CLI error never crashes the OpenCode server. The plugin logs a warning and leaves the child task untouched.
@@ -232,7 +236,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - Only right/down split directions are used, matching Herdr's supported directions.
 - The caller pane is never closed by the plugin.
 - Invalid configuration values fall back to documented defaults without throwing.
-- Capacity is never exceeded because creation and close operations are serialized.
+- Capacity is never exceeded because one shared ledger accounts for reservations, created panes, isolated panes, and unconfirmed close outcomes while creation and close operations are serialized.
 - A Herdr CLI error inside the plugin does not propagate as an OpenCode server crash.
 - Credentials and URL secrets do not appear in plugin logs.
 - One managed child session owns at most one managed pane at any time.

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as replay from "../src/passive-replay.js";
 import * as boundary from "../src/root-observer.js";
 import { readFirstStdout, spawnNodeScript } from "../test-support/herdr-child-process.js";
 
@@ -66,6 +67,19 @@ function binding() {
 }
 
 describe("passive launch consumption", () => {
+  it("separates one-use launcher admission from passive navigation", async () => {
+    fixture.home = await mkdtemp(join(tmpdir(), "launcher-home-"));
+    homes.push(fixture.home);
+    const value = binding();
+    const text = JSON.stringify(value);
+    const attempts = await Promise.all(
+      Array.from({ length: 4 }, () => replay.consumeLauncherTarget(text, value)),
+    );
+    expect(attempts.filter(Boolean)).toHaveLength(1);
+    expect(await replay.consumeLauncherTarget(text, value)).toBeUndefined();
+    expect(await boundary.consumePassiveTarget(text, value)).toEqual(value);
+  });
+
   it("consumes exactly once, irrespective of HOME and XDG state", async () => {
     fixture.home = await mkdtemp(join(tmpdir(), "launch-home-"));
     homes.push(fixture.home);

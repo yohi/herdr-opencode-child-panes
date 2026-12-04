@@ -13,13 +13,29 @@ export async function consumePassiveTarget(
   encoded: string | undefined,
   expected: PassiveTarget,
 ): Promise<PassiveTarget | undefined> {
+  return consumeTarget(encoded, expected, "launch-consumption");
+}
+
+/** Launcher admission has an independent replay namespace from child navigation. */
+export async function consumeLauncherTarget(
+  encoded: string | undefined,
+  expected: PassiveTarget,
+): Promise<PassiveTarget | undefined> {
+  return consumeTarget(encoded, expected, "launcher-consumption");
+}
+
+async function consumeTarget(
+  encoded: string | undefined,
+  expected: PassiveTarget,
+  scope: "launch-consumption" | "launcher-consumption",
+): Promise<PassiveTarget | undefined> {
   if (process.platform !== "linux" || typeof process.getuid !== "function") return;
   try {
     const target = correlatePassiveTarget(encoded, expected);
     if (!target) return;
     const recovery = resolveRecoveryRoot(userInfo().homedir);
     if (!recovery) return;
-    const directory = join(dirname(recovery), "launch-consumption");
+    const directory = join(dirname(recovery), scope);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const stat = await lstat(directory);
     if (

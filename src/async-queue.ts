@@ -9,6 +9,8 @@
 export interface AsyncQueue {
   enqueue<T>(task: () => Promise<T>): Promise<T>;
   dispose(): void;
+  /** Wait for all tasks admitted before this call to settle. */
+  drain(): Promise<void>;
 }
 
 export function createAsyncQueue(): AsyncQueue {
@@ -30,6 +32,10 @@ export function createAsyncQueue(): AsyncQueue {
 
     dispose(): void {
       disposed = true;
+    },
+
+    drain(): Promise<void> {
+      return tail;
     },
   };
 }

@@ -106,6 +106,59 @@ describe("createAsyncQueue", () => {
     expect(finished).toBe(true);
   });
 
+  it("drains tasks admitted before dispose", async () => {
+    const queue = createAsyncQueue();
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let markFirstStarted!: () => void;
+    let markSecondStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    const secondStarted = new Promise<void>((resolve) => {
+      markSecondStarted = resolve;
+    });
+    const first = queue.enqueue(async () => {
+      order.push("first-started");
+      markFirstStarted();
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      order.push("first-finished");
+    });
+    const second = queue.enqueue(async () => {
+      order.push("second-started");
+      markSecondStarted();
+      await new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      order.push("second-finished");
+    });
+
+    await firstStarted;
+    queue.dispose();
+    let drained = false;
+    const draining = queue.drain().then(() => {
+      drained = true;
+    });
+
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    expect(order).toEqual(["first-started"]);
+
+    releaseFirst();
+    await secondStarted;
+    expect(drained).toBe(false);
+    expect(order).toEqual(["first-started", "first-finished", "second-started"]);
+
+    releaseSecond();
+    await Promise.all([first, second, draining]);
+
+    expect(drained).toBe(true);
+    expect(order).toEqual(["first-started", "first-finished", "second-started", "second-finished"]);
+  });
+
   it("keeps running later tasks when an earlier task throws synchronously", async () => {
     // Given
     const queue = createAsyncQueue();

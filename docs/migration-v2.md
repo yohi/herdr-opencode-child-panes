@@ -1,5 +1,41 @@
 # OpenCode V2 Migration / V1 Maintenance
 
+## Native TUI plugin (OpenCode 2.3.2)
+
+**State (2026-12-03): orchestrator wiring and the four approved limited corrections are implemented; fixture/unit verified only. Not production ready.** The current catalog has no profile that is both `VERIFIED` and `APPROVED`; production pane management remains disabled and activation is on HOLD. The older sections below describe the retired server-plugin design and are kept for history.
+
+### What changed
+- Pane management is done only by the Native TUI plugin (package export `./tui`, plugin id `herdr-opencode-child-panes`). A Root TUI takes the exclusive owner for its root session, answers non-secret launch evidence on a user-only local socket, subscribes to session events and drives the existing pane lifecycle (spawn on first activity, capacity, idle close, reopen, deletion) **only through the owner-fenced Herdr guard**.
+- A child pane starts the packaged launcher with a non-secret handoff. The launcher re-checks the Root's evidence, discovers the registered local OpenCode service through its public API, and starts a passive child TUI with `--server` (never `--session`); the child navigates to the existing session through the public router. An attach counts only after the Root accepts the child's completion and holds fresh child evidence. The orchestrator and guarded adapter share one owner-generation capacity ledger: reservations become pane slots on split, and a pane whose attach or close cannot be confirmed remains untouched and occupies capacity.
+- Retiring a pane or stopping its Root revokes the Root Launch Registry entry and any cached startup authority. The passive child starts Heartbeats only after its first status publication succeeds; disposal waits for an in-flight Heartbeat before clearing status.
+- The server-plugin entry (package export `.`, `setupV2`) is **retired**. It subscribes to nothing, calls nothing and only warns once. Loading both entries cannot double-manage panes, and a Native failure never falls back to the old attach path.
+
+### Current authentication profile catalog
+
+| Profile | Verification | Adoption | Default enabled |
+| --- | --- | --- | --- |
+| `candidate-a-local-service` | `UNVERIFIED` | `NOT_APPROVED` | `false` |
+| `socket-password` | `REJECTED` | `NOT_APPROVED` | — |
+| `cli-env-password` | `REJECTED` | `NOT_APPROVED` | — |
+| `unauthenticated` | `UNVERIFIED` | `NOT_APPROVED` | — |
+
+The built-in TUI manager requires explicit opt-in to a catalogued profile that is both `VERIFIED` and `APPROVED`. None currently qualifies. Do not set `HERDR_CHILD_PANES_AUTH_PROFILE` expecting to enable pane management; configuration cannot override the catalog.
+
+### How to migrate
+1. Remove `herdr-opencode-child-panes` from the OpenCode **server** `plugin` list (`options.serverUrl` / `HERDR_CHILD_PANES_SERVER_URL` are no longer read).
+2. The package exposes the TUI entry (`./tui`), but loading it is not production enablement; do not use it as a production replacement before host acceptance and profile approval.
+3. Keep `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SESSION` and `HERDR_SOCKET_PATH` (Herdr sets them in the pane). Existing `HERDR_CHILD_PANES*` variables keep their meaning.
+4. Do not set `HERDR_CHILD_PANES_AUTH_PROFILE`: no current profile is verified and approved, so built-in pane management stays off by design.
+
+### Scope and residual risk
+- Linux, same host, same OS user, registered local OpenCode service only. Remote, standalone, unauthenticated servers and other platforms are unsupported.
+- Credential transport is not adopted: the bounded experiment observed the credential inherited by an OpenCode Editor child process. Arbitrary subprocess inheritance was not accepted; same-UID access is also a residual exposure. No current profile authorizes production credential use.
+- Separately accepted under B01: Herdr operation checks are non-atomic (TOCTOU); this does not authorize credential inheritance or profile activation.
+- Not yet accepted by the Owner: the non-atomic window between the Root's evidence reply and the launcher start.
+- Not verified: full packaged-product host acceptance, Docker product end-to-end, Node 20 and clean install, any authentication profile, and whether `server.info().urls[0]` is the trailing-slash canonical URL the handoff requires. The bounded credential experiments are not product acceptance.
+- Owner-generation handoff remains fail-closed: normal disposal without authoritative zero-pane shutdown evidence retains the existing Recovery Marker, so takeover is denied if a pane may remain. No cross-generation pane ledger or new persistence was added.
+- Remaining legacy code: `createAttachLauncher` and `createHerdrClient` are unused by the product path (a test pins this); they are not a supported attach route.
+
 ## Status (2026-10-26)
 - Migration branch: `feat/opencode-v2-major-migration`; release is **NOT VERIFIED / NOT APPROVED**.
 - V1 fixed base: commit `285ca1918a0d1b63da178de5a3683b4f4de9198b`; maintenance branch: `support/v1.x`, package v1.1.0.

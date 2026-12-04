@@ -163,6 +163,31 @@ describe("typed Herdr client", () => {
     );
     expect((await createTypedHerdrClient({ runner }).getPane("p")).status).toBe("unknown");
   });
+  describe("confirmed absence as the real Herdr reports it (error JSON on standard error)", () => {
+    const body = JSON.stringify({
+      id: "cli:pane:get",
+      error: { code: "pane_not_found", message: "pane p not found" },
+    });
+    const failing = (extra: Record<string, unknown>) =>
+      createTypedHerdrClient({
+        runner: vi
+          .fn<Runner>()
+          .mockRejectedValue(Object.assign(new Error("failed"), { code: 1, stdout: "", ...extra })),
+      });
+    it("is absent when exit 1 carries the pane_not_found body on stderr", async () => {
+      expect((await failing({ stderr: body }).getPane("p")).status).toBe("absent");
+    });
+    it.each([
+      ["empty stderr", { stderr: "" }],
+      ["a non-JSON stderr", { stderr: "boom" }],
+      ["a different error code", { stderr: body.replace("pane_not_found", "internal") }],
+      ["a killed process", { stderr: body, killed: true }],
+      ["a signalled process", { stderr: body, signal: "SIGKILL" }],
+      ["a non-1 exit code", { stderr: body, code: 2 }],
+    ])("stays unknown for %s", async (_name, extra) => {
+      expect((await failing(extra).getPane("p")).status).toBe("unknown");
+    });
+  });
   it("treats a valid unchanged resize as confirmed not applied", async () => {
     const output = JSON.stringify({
       result: {
