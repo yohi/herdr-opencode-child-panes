@@ -16,6 +16,14 @@ const PRODUCT_MODULES = [
   "src/v2-plugin.ts",
 ];
 
+const LEGACY_AUTH_ENV_REFERENCE = /\bOPENCODE_SERVER_(?:PASSWORD|USERNAME)\b/;
+const ALLOWED_AUTH_ENV_DELETION =
+  /Reflect\s*\.\s*deleteProperty\s*\(\s*process\.env\s*,\s*(["'`])OPENCODE_SERVER_(?:PASSWORD|USERNAME)\1\s*\)/g;
+
+function hasForbiddenLegacyAuthEnvReference(source: string): boolean {
+  return LEGACY_AUTH_ENV_REFERENCE.test(source.replace(ALLOWED_AUTH_ENV_DELETION, ""));
+}
+
 describe("legacy attach path stays retired", () => {
   it.each(PRODUCT_MODULES)(
     "%s never builds the legacy launcher or an unguarded Herdr client",
@@ -24,9 +32,21 @@ describe("legacy attach path stays retired", () => {
       expect(source).not.toMatch(/createAttachLauncher|buildAttachCommand|createHerdrClient\s*\(/);
       // No CLI session attach or credential reads/copies into commands or Herdr env.
       expect(source).not.toMatch(/--session/);
-      expect(source).not.toMatch(
-        /(?:OPENCODE_SERVER_(?:PASSWORD|USERNAME)\s*:|(?:env|process\.env)\.OPENCODE_SERVER_(?:PASSWORD|USERNAME)\b)/,
-      );
+      expect(hasForbiddenLegacyAuthEnvReference(source)).toBe(false);
+    },
+  );
+
+  it.each(["OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_USERNAME"])(
+    "only allows %s as a Reflect.deleteProperty target",
+    (key) => {
+      expect(
+        hasForbiddenLegacyAuthEnvReference(`Reflect.deleteProperty(process.env, "${key}")`),
+      ).toBe(false);
+      expect(
+        hasForbiddenLegacyAuthEnvReference(
+          `const command = "opencode --auth=" + process.env["${key}"];`,
+        ),
+      ).toBe(true);
     },
   );
 
