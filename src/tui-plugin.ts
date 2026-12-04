@@ -322,6 +322,12 @@ async function setupPassiveChild(
   const run = async () => {
     const result = await showExistingPassiveSession(attachInput);
     if (disposed || result.status !== "attached") return;
+    // The authenticated client has now verified and navigated to the Root-issued
+    // existing session. Scrub only this process's future subprocess environment.
+    if (env === process.env) {
+      Reflect.deleteProperty(process.env, "OPENCODE_PASSWORD");
+      Reflect.deleteProperty(process.env, "OPENCODE_SERVER_PASSWORD");
+    }
     attached = true;
     if (!(await publishChildCompletion(result, channel.writeCompletion))) return;
     const beat = (): Promise<ChildStatusPublishOutcome> => {

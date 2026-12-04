@@ -22,6 +22,21 @@ vi.mock("node:os", async (original) =>
 );
 
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
+function setProcessEnvironment(values: Record<string, string | undefined>): void {
+  const previous = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(values)) {
+    previous.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  cleanups.push(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0).reverse())
@@ -105,6 +120,18 @@ async function host() {
   });
   function context(initial: Route) {
     let route: Route = initial;
+    const credentialEnvironmentReads: Array<{
+      readonly operation: "server.info" | "session.get";
+      readonly passwordPresent: boolean;
+      readonly serverPasswordPresent: boolean;
+    }> = [];
+    const recordCredentialEnvironment = (operation: "server.info" | "session.get") => {
+      credentialEnvironmentReads.push({
+        operation,
+        passwordPresent: process.env.OPENCODE_PASSWORD !== undefined,
+        serverPasswordPresent: process.env.OPENCODE_SERVER_PASSWORD !== undefined,
+      });
+    };
     const navigate = vi.fn((destination: { type: "session"; sessionID: string }) => {
       route = destination;
     });
@@ -114,6 +141,7 @@ async function host() {
       client: {
         server: {
           info: async (requestOptions?: { signal?: AbortSignal }) => {
+            recordCredentialEnvironment("server.info");
             serverInfoRequests.push(requestOptions);
             return serverInfo;
           },
@@ -123,6 +151,7 @@ async function host() {
             { sessionID }: { sessionID: string },
             requestOptions?: { signal?: AbortSignal },
           ) => {
+            recordCredentialEnvironment("session.get");
             sessionGetRequests.push(requestOptions);
             const value = sessions.get(sessionID);
             if (!value) throw { _tag: "SessionNotFoundError", sessionID };
@@ -136,6 +165,7 @@ async function host() {
     return {
       ctx,
       navigate,
+      credentialEnvironmentReads,
       setRoute(next: Route) {
         route = next;
       },
@@ -271,6 +301,28 @@ async function lockFree(h: Awaited<ReturnType<typeof host>>): Promise<boolean> {
 }
 
 describe("Root Native TUI wiring", () => {
+  it("leaves Root TUI credential environment unchanged", async () => {
+    const h = await host();
+    setProcessEnvironment({
+      ...h.env,
+      HERDR_CHILD_PANES_PASSIVE: undefined,
+      HERDR_CHILD_PANES_TARGET: undefined,
+      OPENCODE_PASSWORD: "unit-test-dummy-password",
+      OPENCODE_SERVER_PASSWORD: "unit-test-dummy-server-password",
+    });
+    const root = h.context({ type: "session", sessionID: h.rootId });
+    const cleanup = await setupTui(root.ctx, {
+      env: process.env,
+      herdr: h.herdr,
+      pollMs: 20,
+    });
+    if (cleanup) cleanups.push(cleanup);
+
+    expect(process.env.OPENCODE_PASSWORD).toBeDefined();
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBeDefined();
+    await cleanup?.();
+  });
+
   it("acquires the owner, starts the evidence responder and stops both on dispose", async () => {
     const h = await host();
     const { cleanup, runtimes, startManagement } = await startRoot(h);
@@ -518,6 +570,7 @@ async function attachChild(
     failInitialStatusWrite?: boolean;
     blockStatusWriteAt?: number;
     heartbeatMs?: number;
+    useProcessEnv?: boolean;
   } = {},
 ) {
   const h = await host();
@@ -553,8 +606,15 @@ async function attachChild(
       : h.blockStatusWriteAt(options.blockStatusWriteAt);
   if (options.failInitialStatusWrite) h.failNextStatusWrite();
   const childManagement = vi.fn(() => undefined);
+  if (options.useProcessEnv) {
+    setProcessEnvironment({
+      ...childEnv,
+      OPENCODE_PASSWORD: "unit-test-dummy-password",
+      OPENCODE_SERVER_PASSWORD: "unit-test-dummy-server-password",
+    });
+  }
   const cleanup = await setupTui(childHost.ctx, {
-    env: childEnv,
+    env: options.useProcessEnv ? process.env : childEnv,
     herdr: h.herdr,
     pollMs: 20,
     heartbeatMs: options.heartbeatMs ?? 20,
@@ -581,6 +641,48 @@ describe("Passive child Native TUI wiring", () => {
       });
     });
     expect(childManagement).not.toHaveBeenCalled();
+  });
+
+  it("scrubs credentials only after authenticated passive attachment and keeps reads working", async () => {
+    const { h, childHost } = await attachChild({ useProcessEnv: true });
+
+    await vi.waitFor(() =>
+      expect(childHost.navigate).toHaveBeenCalledWith({ type: "session", sessionID: "child" }),
+    );
+    expect(process.env.OPENCODE_PASSWORD).toBeUndefined();
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBeUndefined();
+    expect(process.env.HERDR_ENV).toBe("1");
+    expect(process.env.HERDR_PANE_ID).toBe("child-pane");
+
+    expect(
+      childHost.credentialEnvironmentReads.some(
+        (read) => read.passwordPresent && read.serverPasswordPresent,
+      ),
+    ).toBe(true);
+    await vi.waitFor(() =>
+      expect(
+        childHost.credentialEnvironmentReads.some(
+          (read) => !read.passwordPresent && !read.serverPasswordPresent,
+        ),
+      ).toBe(true),
+    );
+    expect(h.statusWriteCount()).toBeGreaterThan(0);
+  });
+
+  it("does not scrub credentials for a passive marker without matching Root evidence", async () => {
+    const { childHost } = await attachChild({
+      useProcessEnv: true,
+      mutate: (encoded) =>
+        JSON.stringify({
+          ...JSON.parse(encoded),
+          child: { ...JSON.parse(encoded).child, incarnation: 21 },
+        }),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(childHost.navigate).not.toHaveBeenCalled();
+    expect(process.env.OPENCODE_PASSWORD).toBeDefined();
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBeDefined();
   });
 
   it.each([
