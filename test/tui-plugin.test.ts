@@ -12,20 +12,14 @@ import type { RootRuntime } from "../src/root-runtime.js";
 import { setupTui } from "../src/tui-plugin.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
 
-vi.mock("../src/auth-catalog.js", async (original) => {
-  const actual = await original<typeof import("../src/auth-catalog.js")>();
-  const { fixturePolicy } = await import("../test-support/auth-fixture.js");
-  return {
-    ...actual,
-    lookupAuthPolicy: (id: unknown) => fixturePolicy(id) ?? actual.lookupAuthPolicy(id),
-  };
-});
+vi.mock("../src/auth-catalog.js", async (original) =>
+  (await import("../test-support/vitest-mocks.js")).createFixtureAuthCatalogMock(original),
+);
 
 const fixture = vi.hoisted(() => ({ home: "" }));
-vi.mock("node:os", async (original) => {
-  const actual = await original<typeof import("node:os")>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: fixture.home }) };
-});
+vi.mock("node:os", async (original) =>
+  (await import("../test-support/vitest-mocks.js")).createHomeDirectoryOsMock(original, fixture),
+);
 
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
@@ -226,6 +220,25 @@ async function issueRootLaunch(runtime: RootRuntime) {
   );
   if (!target) throw new Error("launch was not issued");
   return target;
+}
+
+async function startupAuthorityFixture() {
+  const h = await host();
+  const { cleanup, runtimes } = await startRoot(h);
+  const runtime = runtimes[0];
+  const target = await issueRootLaunch(runtime);
+  const authority = await runtime.registry.startupAuthority(target.launchId);
+  const command = buildPassiveTargetCommand(target);
+  expect(authority).toBeDefined();
+  expect(command).toBeDefined();
+  if (!authority || !command) throw new Error("startup authority unavailable");
+  const request = {
+    kind: "run",
+    paneId: target.pane.paneId,
+    generation: runtime.owner.generation,
+    command,
+  };
+  return { cleanup, runtime, target, authority, request };
 }
 
 async function socketExists(rootSessionId: string, generation: string): Promise<boolean> {
@@ -473,21 +486,7 @@ describe("Root Native TUI wiring", () => {
   });
 
   it("revokes launch evidence and cached startup authority when a pane is retired", async () => {
-    const h = await host();
-    const { runtimes } = await startRoot(h);
-    const runtime = runtimes[0];
-    const target = await issueRootLaunch(runtime);
-    const authority = await runtime.registry.startupAuthority(target.launchId);
-    const command = buildPassiveTargetCommand(target);
-    expect(authority).toBeDefined();
-    expect(command).toBeDefined();
-    if (!authority || !command) throw new Error("startup authority unavailable");
-    const request = {
-      kind: "run",
-      paneId: target.pane.paneId,
-      generation: runtime.owner.generation,
-      command,
-    };
+    const { runtime, target, authority, request } = await startupAuthorityFixture();
     expect(
       checkStartupAuthority(runtime.owner, authority, request, "fixture-approved"),
     ).toBeDefined();
@@ -502,21 +501,7 @@ describe("Root Native TUI wiring", () => {
   });
 
   it("revokes cached startup authority when the Root runtime stops", async () => {
-    const h = await host();
-    const { cleanup, runtimes } = await startRoot(h);
-    const runtime = runtimes[0];
-    const target = await issueRootLaunch(runtime);
-    const authority = await runtime.registry.startupAuthority(target.launchId);
-    const command = buildPassiveTargetCommand(target);
-    expect(authority).toBeDefined();
-    expect(command).toBeDefined();
-    if (!authority || !command) throw new Error("startup authority unavailable");
-    const request = {
-      kind: "run",
-      paneId: target.pane.paneId,
-      generation: runtime.owner.generation,
-      command,
-    };
+    const { cleanup, runtime, authority, request } = await startupAuthorityFixture();
 
     await cleanup?.();
 

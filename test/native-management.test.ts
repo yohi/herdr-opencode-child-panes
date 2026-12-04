@@ -11,20 +11,14 @@ import type { RootRuntime } from "../src/root-runtime.js";
 import { type TuiDependencies, setupTui } from "../src/tui-plugin.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
 
-vi.mock("../src/auth-catalog.js", async (original) => {
-  const actual = await original<typeof import("../src/auth-catalog.js")>();
-  const { fixturePolicy } = await import("../test-support/auth-fixture.js");
-  return {
-    ...actual,
-    lookupAuthPolicy: (id: unknown) => fixturePolicy(id) ?? actual.lookupAuthPolicy(id),
-  };
-});
+vi.mock("../src/auth-catalog.js", async (original) =>
+  (await import("../test-support/vitest-mocks.js")).createFixtureAuthCatalogMock(original),
+);
 
 const fixture = vi.hoisted(() => ({ home: "" }));
-vi.mock("node:os", async (original) => {
-  const actual = await original<typeof import("node:os")>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: fixture.home }) };
-});
+vi.mock("node:os", async (original) =>
+  (await import("../test-support/vitest-mocks.js")).createHomeDirectoryOsMock(original, fixture),
+);
 
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
@@ -775,6 +769,107 @@ describe("Guarded adapters", () => {
     if (result.status !== "applied") throw new Error("guarded split unavailable");
     return result;
   }
+  async function attachChildPaneForRouteValidation(heartbeatMs: number) {
+    const adapterSet = await adapters({ heartbeatMs, maxPanes: 1 });
+    const { registry, herdrClient, attachLauncher } = adapterSet;
+    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
+    expect(
+      await attachLauncher.attach({
+        paneId: pane,
+        sessionId: "child",
+        serverUrl: new URL("http://127.0.0.1:3000/"),
+        directory: "/work",
+      }),
+    ).toBe(true);
+    return { ...adapterSet, pane };
+  }
+  async function prepareAttachHeldOnChildEvidence(
+    options: {
+      readonly isStopped?: () => boolean;
+      readonly completionTimeoutMs?: number;
+    } = {},
+  ) {
+    const { registry, runtime, herdrClient, attachLauncher } = await adapters({
+      onRun: "none",
+      ...options,
+    });
+    vi.spyOn(runtime, "confirmLaunch").mockResolvedValue(true);
+    let releaseEvidence!: (evidence: ChildEvidence) => void;
+    const evidence = new Promise<ChildEvidence>((resolve) => {
+      releaseEvidence = resolve;
+    });
+    vi.spyOn(runtime, "childEvidence").mockReturnValue(evidence);
+
+    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    if (!pane) throw new Error("split pane unavailable");
+    registry.trackPaneCapacity("child", pane);
+
+    const attaching = attachLauncher.attach({
+      paneId: pane,
+      sessionId: "child",
+      serverUrl: new URL("http://127.0.0.1:3000/"),
+      directory: "/work",
+    });
+    await vi.waitFor(() => expect(runtime.childEvidence).toHaveBeenCalledWith(pane));
+    return { registry, runtime, pane, attaching, releaseEvidence };
+  }
+  function validChildEvidence(
+    runtime: RootRuntime,
+    paneId: string,
+    expiresAt: number,
+  ): ChildEvidence {
+    return {
+      rootSessionId: "root",
+      rootIncarnation: 10,
+      serverPid: 41391,
+      serverVersion: "2.3.2",
+      serverUrl: "http://127.0.0.1:3000/",
+      herdrSession: "fixture",
+      socketPath: "/tmp/herdr-test.sock",
+      ownerGeneration: runtime.owner.generation,
+      paneId,
+      terminalId: "ct-1",
+      workspaceId: "w",
+      tabId: "t",
+      launchId: "launch",
+      launchGeneration: "generation",
+      sessionId: "child",
+      sessionIncarnation: 20,
+      expiresAt,
+      dedicated: true,
+      valid: true,
+    };
+  }
+  async function prepareRollbackPane(
+    options: {
+      readonly adapterOptions?: Parameters<typeof adapters>[0];
+      readonly capacity?: number;
+    } = {},
+  ) {
+    const adapterSet = await adapters(options.adapterOptions);
+    const { w, registry, herdrClient } = adapterSet;
+    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
+    expect(typeof rollbackPane).toBe("function");
+    if (typeof rollbackPane !== "function") return;
+    expect(registry.reservePaneCapacity("child", options.capacity ?? 2)).toBe(true);
+    const pane = await herdrClient.splitPane(right);
+    expect(pane).toBe("child-pane-1");
+    if (!pane) return;
+    return {
+      adapterSet,
+      w,
+      registry,
+      runtime: adapterSet.runtime,
+      herdrClient,
+      rollbackPane,
+      pane,
+    };
+  }
 
   it("rejects non-close mutations through the rollback guard", async () => {
     const { w, runtime } = await adapters();
@@ -844,22 +939,8 @@ describe("Guarded adapters", () => {
   });
 
   it("keeps a deleted attached pane open when its route hint is stale", async () => {
-    const { w, registry, runtime, herdrClient, attachLauncher, closeDeletedPane } = await adapters({
-      heartbeatMs: 2_000,
-      maxPanes: 1,
-    });
-    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    if (!pane) throw new Error("split pane unavailable");
-    registry.trackPaneCapacity("child", pane);
-    expect(
-      await attachLauncher.attach({
-        paneId: pane,
-        sessionId: "child",
-        serverUrl: new URL("http://127.0.0.1:3000/"),
-        directory: "/work",
-      }),
-    ).toBe(true);
+    const { w, registry, runtime, pane, closeDeletedPane } =
+      await attachChildPaneForRouteValidation(2_000);
     expect(await runtime.childRouteSessionId(pane)).toBe("child");
 
     const childView = w.childViews.get(pane);
@@ -877,22 +958,8 @@ describe("Guarded adapters", () => {
   });
 
   it("does not close a deleted pane when its route changes during Guard validation", async () => {
-    const { w, registry, runtime, herdrClient, attachLauncher, closeDeletedPane } = await adapters({
-      heartbeatMs: 2_000,
-      maxPanes: 1,
-    });
-    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    if (!pane) throw new Error("split pane unavailable");
-    registry.trackPaneCapacity("child", pane);
-    expect(
-      await attachLauncher.attach({
-        paneId: pane,
-        sessionId: "child",
-        serverUrl: new URL("http://127.0.0.1:3000/"),
-        directory: "/work",
-      }),
-    ).toBe(true);
+    const { w, registry, runtime, pane, closeDeletedPane } =
+      await attachChildPaneForRouteValidation(2_000);
     const childView = w.childViews.get(pane);
     if (!childView) throw new Error("child view unavailable");
 
@@ -998,22 +1065,8 @@ describe("Guarded adapters", () => {
   }, 25_000);
 
   it("retains a deleted pane when its final route read resolves after the timeout", async () => {
-    const { w, registry, runtime, herdrClient, attachLauncher, closeDeletedPane } = await adapters({
-      heartbeatMs: 20,
-      maxPanes: 1,
-    });
-    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    if (!pane) throw new Error("split pane unavailable");
-    registry.trackPaneCapacity("child", pane);
-    expect(
-      await attachLauncher.attach({
-        paneId: pane,
-        sessionId: "child",
-        serverUrl: new URL("http://127.0.0.1:3000/"),
-        directory: "/work",
-      }),
-    ).toBe(true);
+    const { w, registry, runtime, pane, closeDeletedPane } =
+      await attachChildPaneForRouteValidation(20);
 
     w.sessions.delete("child");
     const originalClose = runtime.guarded.executeRollbackClose.bind(runtime.guarded);
@@ -1113,122 +1166,35 @@ describe("Guarded adapters", () => {
 
   it("rejects an attach when shutdown starts during the final child evidence read", async () => {
     let stopped = false;
-    const { registry, runtime, herdrClient, attachLauncher } = await adapters({
-      onRun: "none",
+    const { runtime, pane, attaching, releaseEvidence } = await prepareAttachHeldOnChildEvidence({
       isStopped: () => stopped,
     });
-    vi.spyOn(runtime, "confirmLaunch").mockResolvedValue(true);
-    let releaseEvidence: ((evidence: ChildEvidence) => void) | undefined;
-    const evidence = new Promise<ChildEvidence>((resolve) => {
-      releaseEvidence = resolve;
-    });
-    vi.spyOn(runtime, "childEvidence").mockReturnValue(evidence);
-
-    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    expect(pane).toBe("child-pane-1");
-    if (!pane) throw new Error("split pane unavailable");
-    registry.trackPaneCapacity("child", pane);
-
-    const attaching = attachLauncher.attach({
-      paneId: pane,
-      sessionId: "child",
-      serverUrl: new URL("http://127.0.0.1:3000/"),
-      directory: "/work",
-    });
-    await vi.waitFor(() => expect(runtime.childEvidence).toHaveBeenCalledWith(pane));
     stopped = true;
-    releaseEvidence?.({
-      rootSessionId: "root",
-      rootIncarnation: 10,
-      serverPid: 41391,
-      serverVersion: "2.3.2",
-      serverUrl: "http://127.0.0.1:3000/",
-      herdrSession: "fixture",
-      socketPath: "/tmp/herdr-test.sock",
-      ownerGeneration: runtime.owner.generation,
-      paneId: pane,
-      terminalId: "ct-1",
-      workspaceId: "w",
-      tabId: "t",
-      launchId: "launch",
-      launchGeneration: "generation",
-      sessionId: "child",
-      sessionIncarnation: 20,
-      expiresAt: Date.now() + 1_000,
-      dedicated: true,
-      valid: true,
-    });
+    releaseEvidence(validChildEvidence(runtime, pane, Date.now() + 1_000));
 
     expect(await attaching).toBe(false);
   });
 
   it("rejects an attach when its deadline expires during the final child evidence read", async () => {
-    const { registry, runtime, herdrClient, attachLauncher } = await adapters({
-      onRun: "none",
+    const { runtime, pane, attaching, releaseEvidence } = await prepareAttachHeldOnChildEvidence({
       completionTimeoutMs: 400,
     });
-    vi.spyOn(runtime, "confirmLaunch").mockResolvedValue(true);
-    let releaseEvidence: ((evidence: ChildEvidence) => void) | undefined;
-    const evidence = new Promise<ChildEvidence>((resolve) => {
-      releaseEvidence = resolve;
-    });
-    vi.spyOn(runtime, "childEvidence").mockReturnValue(evidence);
-
-    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    expect(pane).toBe("child-pane-1");
-    if (!pane) throw new Error("split pane unavailable");
-    registry.trackPaneCapacity("child", pane);
-
-    const attaching = attachLauncher.attach({
-      paneId: pane,
-      sessionId: "child",
-      serverUrl: new URL("http://127.0.0.1:3000/"),
-      directory: "/work",
-    });
-    await vi.waitFor(() => expect(runtime.childEvidence).toHaveBeenCalledWith(pane));
     const startedAt = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(startedAt + 401);
-    releaseEvidence?.({
-      rootSessionId: "root",
-      rootIncarnation: 10,
-      serverPid: 41391,
-      serverVersion: "2.3.2",
-      serverUrl: "http://127.0.0.1:3000/",
-      herdrSession: "fixture",
-      socketPath: "/tmp/herdr-test.sock",
-      ownerGeneration: runtime.owner.generation,
-      paneId: pane,
-      terminalId: "ct-1",
-      workspaceId: "w",
-      tabId: "t",
-      launchId: "launch",
-      launchGeneration: "generation",
-      sessionId: "child",
-      sessionIncarnation: 20,
-      expiresAt: startedAt + 1_000,
-      dedicated: true,
-      valid: true,
-    });
+    releaseEvidence(validChildEvidence(runtime, pane, startedAt + 1_000));
 
     expect(await attaching).toBe(false);
   });
 
   it("rolls back a failed attach only through its retained split proof", async () => {
-    const adapterSet = await adapters({
-      onRun: "none",
-      maxPanes: 1,
+    const prepared = await prepareRollbackPane({
+      adapterOptions: { onRun: "none", maxPanes: 1 },
+      capacity: 1,
     });
-    const { w, registry, runtime, herdrClient, attachLauncher } = adapterSet;
-    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
-    expect(typeof rollbackPane).toBe("function");
-    if (typeof rollbackPane !== "function") return;
+    if (!prepared) return;
+    const { adapterSet, w, registry, runtime, herdrClient, rollbackPane, pane } = prepared;
+    const { attachLauncher } = adapterSet;
     const issueLaunch = vi.spyOn(runtime, "issueLaunch");
-    expect(registry.reservePaneCapacity("child", 1)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    expect(pane).toBe("child-pane-1");
-    if (!pane) throw new Error("split pane unavailable");
     registry.trackPaneCapacity("child", pane);
     const attached = await attachLauncher.attach({
       paneId: pane ?? "",
@@ -1254,15 +1220,9 @@ describe("Guarded adapters", () => {
   });
 
   it("rejects rollback for another pane or changed live pane identity", async () => {
-    const adapterSet = await adapters();
-    const { w, registry, herdrClient } = adapterSet;
-    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
-    expect(typeof rollbackPane).toBe("function");
-    if (typeof rollbackPane !== "function") return;
-    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    expect(pane).toBe("child-pane-1");
-    if (!pane) return;
+    const prepared = await prepareRollbackPane();
+    if (!prepared) return;
+    const { w, rollbackPane, pane } = prepared;
 
     expect(await rollbackPane("somebody-elses-pane")).toBe(false);
     const current = w.panes.get(pane);
@@ -1275,15 +1235,9 @@ describe("Guarded adapters", () => {
   });
 
   it("clears an unused rollback proof when Native management is forgotten", async () => {
-    const adapterSet = await adapters();
-    const { w, registry, herdrClient } = adapterSet;
-    const rollbackPane = "rollbackPane" in adapterSet ? adapterSet.rollbackPane : undefined;
-    expect(typeof rollbackPane).toBe("function");
-    if (typeof rollbackPane !== "function") return;
-    expect(registry.reservePaneCapacity("child", 2)).toBe(true);
-    const pane = await herdrClient.splitPane(right);
-    expect(pane).toBe("child-pane-1");
-    if (!pane) return;
+    const prepared = await prepareRollbackPane();
+    if (!prepared) return;
+    const { adapterSet, w, rollbackPane, pane } = prepared;
 
     adapterSet.forget();
 

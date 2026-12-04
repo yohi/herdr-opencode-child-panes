@@ -338,6 +338,12 @@ describe("createPaneOrchestrator", () => {
       };
     }
 
+    function expectParentCloseToBlockChildRegistration(fixture: Fixture): void {
+      expect(fixture.registry.has(CHILD_ID)).toBe(false);
+      expect(fixture.splitPane).not.toHaveBeenCalled();
+      expect(fixture.attach).not.toHaveBeenCalled();
+    }
+
     it("does not resurrect a child deleted while ownership resolution is pending", async () => {
       const fixture = createFixture();
       const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
@@ -372,9 +378,7 @@ describe("createPaneOrchestrator", () => {
       resolveOwnership(true);
       await created;
 
-      expect(fixture.registry.has(CHILD_ID)).toBe(false);
-      expect(fixture.splitPane).not.toHaveBeenCalled();
-      expect(fixture.attach).not.toHaveBeenCalled();
+      expectParentCloseToBlockChildRegistration(fixture);
     });
 
     it("does not start ownership resolution for a child of a deleted parent", async () => {
@@ -401,9 +405,7 @@ describe("createPaneOrchestrator", () => {
       resolveOwnership(true);
       await created;
 
-      expect(fixture.registry.has(CHILD_ID)).toBe(false);
-      expect(fixture.splitPane).not.toHaveBeenCalled();
-      expect(fixture.attach).not.toHaveBeenCalled();
+      expectParentCloseToBlockChildRegistration(fixture);
     });
 
     it("does not split queued work under a deleted parent", async () => {

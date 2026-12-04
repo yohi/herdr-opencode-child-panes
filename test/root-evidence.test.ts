@@ -20,20 +20,14 @@ import {
 import { createRootLaunchRegistry } from "../src/root-launch.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
 
-vi.mock("../src/auth-catalog.js", async (original) => {
-  const actual = await original<typeof import("../src/auth-catalog.js")>();
-  const { fixturePolicy } = await import("../test-support/auth-fixture.js");
-  return {
-    ...actual,
-    lookupAuthPolicy: (id: unknown) => fixturePolicy(id) ?? actual.lookupAuthPolicy(id),
-  };
-});
+vi.mock("../src/auth-catalog.js", async (original) =>
+  (await import("../test-support/vitest-mocks.js")).createFixtureAuthCatalogMock(original),
+);
 
 const fixture = vi.hoisted(() => ({ home: "" }));
-vi.mock("node:os", async (original) => {
-  const actual = await original<typeof import("node:os")>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: fixture.home }) };
-});
+vi.mock("node:os", async (original) =>
+  (await import("../test-support/vitest-mocks.js")).createHomeDirectoryOsMock(original, fixture),
+);
 
 const run = promisify(execFile);
 const cleanups: Array<() => Promise<unknown>> = [];
