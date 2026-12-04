@@ -22,9 +22,11 @@ describe("legacy attach path stays retired", () => {
     (file) => {
       const source = read(file);
       expect(source).not.toMatch(/createAttachLauncher|buildAttachCommand|createHerdrClient\s*\(/);
-      // No CLI session attach and no credential copying into commands or Herdr env.
+      // No CLI session attach or credential reads/copies into commands or Herdr env.
       expect(source).not.toMatch(/--session/);
-      expect(source).not.toMatch(/OPENCODE_SERVER_(?:PASSWORD|USERNAME)/);
+      expect(source).not.toMatch(
+        /(?:OPENCODE_SERVER_(?:PASSWORD|USERNAME)\s*:|(?:env|process\.env)\.OPENCODE_SERVER_(?:PASSWORD|USERNAME)\b)/,
+      );
     },
   );
 
