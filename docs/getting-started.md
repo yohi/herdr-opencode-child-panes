@@ -1,6 +1,6 @@
 # Getting Started
 
-> **V2 is not production ready.** This branch packages version `2.0.0` for evaluation against OpenCode `2.3.2` and Herdr `0.9.4` on Linux, on the same host and OS user, using a registered local OpenCode service. Candidate A is Owner-approved for adoption but remains technically `UNVERIFIED`, so the current catalog denies pane management even with explicit opt-in. The runtime checks profile verification/approval and matching authentication evidence; it does not check the separate host-acceptance record. Host acceptance remains an operational prerequisite for production use, and is currently blocked. Do not install or activate this integration in production.
+> **V2 is not production ready.** This branch packages version `2.0.0` for evaluation against OpenCode `2.3.2` and Herdr `0.9.4` on Linux, on the same host and OS user, using a registered local OpenCode service. Candidate A is Owner-approved for adoption and its Child flow verification is recorded as `VERIFIED` (evidence `2026-12-06-child-flow-observed`) with `defaultEnabled: false`, so pane management still requires explicit opt-in. The runtime checks profile verification/approval and matching authentication evidence; it does not check the separate host-acceptance record. Host acceptance remains an operational prerequisite for production use, and is currently blocked. Do not install or activate this integration in production.
 
 For existing V1 installations, use the maintained [`support/v1.x` branch](https://github.com/yohi/herdr-opencode-child-panes/tree/support/v1.x) and its version-specific instructions. Do not treat this V2 branch as a V1 upgrade guide.
 
@@ -23,7 +23,7 @@ The package must expose `./tui`, whose default export is an object with a non-em
 
 ## Current activation state
 
-- Keep `HERDR_CHILD_PANES_AUTH_PROFILE` unset. Candidate A (`candidate-a-local-service`) is `APPROVED` but `UNVERIFIED`, and the manager requires both `APPROVED` and `VERIFIED` plus matching runtime authentication evidence. Formal host acceptance is a separate operational prerequisite, not a runtime-checked flag.
+- Keep `HERDR_CHILD_PANES_AUTH_PROFILE` unset unless you explicitly opt in to the local-service profile. Candidate A (`candidate-a-local-service`) is `APPROVED` and catalog-`VERIFIED` (per the 2026-12-06 observed Child flow) but ships with `defaultEnabled: false`; the manager additionally requires matching runtime authentication evidence. Formal host acceptance is a separate operational prerequisite, not a runtime-checked flag.
 - `HERDR_CHILD_PANES=false` is an additional fail-closed disable switch. Leaving the profile unset is required regardless.
 - Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SESSION`, and `HERDR_SOCKET_PATH` to a Root TUI. Child TUI context also requires Herdr workspace and tab identity. Do not synthesize these values outside a Herdr-managed pane.
 - The intended Root owner manages only verified descendants. The packaged child launcher passes a non-secret handoff; a Child TUI is passive and navigates only to an existing session. It does not become another manager.

@@ -2,7 +2,7 @@
 
 ## Native TUI plugin (OpenCode 2.3.2)
 
-**State (2026-12-04):** Native TUI/orchestrator wiring is implemented and locally verified. Candidate A adoption is Owner-approved, but technical verification remains `UNVERIFIED`; the runtime requires both `VERIFIED` and `APPROVED`, so production pane management remains disabled even with explicit opt-in. Host acceptance is blocked and release remains on HOLD. The older sections below describe the retired server-plugin design and are kept for history.
+**State (2026-12-06):** Native TUI/orchestrator wiring is implemented and verified in isolated product-like experiments (authenticated attach, Child completion and heartbeat observed by the Root; see `docs/superpowers/evidence/2026-11-25-opencode-v2.3.2-feasibility.md`, 2026-12-06 section). Candidate A adoption is Owner-approved and the catalog now records `VERIFIED` with `defaultEnabled: false`; management still requires explicit opt-in plus matching runtime authentication evidence. Host acceptance is blocked and release remains on HOLD. The older sections below describe the retired server-plugin design and are kept for history.
 
 ### What changed
 - Pane management is done only by the Native TUI plugin (package export `./tui`, plugin id `herdr-opencode-child-panes`). A Root TUI takes the exclusive owner for its root session, answers non-secret launch evidence on a user-only local socket, subscribes to session events and drives the existing pane lifecycle (spawn on first activity, capacity, idle close, reopen, deletion) **only through the owner-fenced Herdr guard**.
@@ -14,24 +14,24 @@
 
 | Profile | Verification | Adoption | Default enabled |
 | --- | --- | --- | --- |
-| `candidate-a-local-service` | `UNVERIFIED` | `APPROVED` | `false` |
+| `candidate-a-local-service` | `VERIFIED` | `APPROVED` | `false` |
 | `socket-password` | `REJECTED` | `NOT_APPROVED` | — |
 | `cli-env-password` | `REJECTED` | `NOT_APPROVED` | — |
 | `unauthenticated` | `UNVERIFIED` | `NOT_APPROVED` | — |
 
-The built-in TUI manager requires explicit opt-in to a catalogued profile that is both `VERIFIED` and `APPROVED`, plus matching runtime authentication evidence. Candidate A has Owner approval but remains `UNVERIFIED`, so no profile currently qualifies. Do not set `HERDR_CHILD_PANES_AUTH_PROFILE` expecting to enable pane management; configuration cannot override the catalog.
+The built-in TUI manager requires explicit opt-in to a catalogued profile that is both `VERIFIED` and `APPROVED`, plus matching runtime authentication evidence. Candidate A now qualifies (verification recorded 2026-12-06) but keeps `defaultEnabled: false`, so opt-in only via `HERDR_CHILD_PANES_AUTH_PROFILE` starts it. Configuration cannot override the catalog.
 
 ### How to migrate
 1. Remove `herdr-opencode-child-panes` from the OpenCode **server** `plugin` list (`options.serverUrl` / `HERDR_CHILD_PANES_SERVER_URL` are no longer read).
 2. The package exposes the TUI entry (`./tui`), but loading it is not production enablement; do not use it as a production replacement before technical verification and host acceptance.
 3. Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SESSION` and `HERDR_SOCKET_PATH` to the Root TUI; the passive Child also needs Herdr workspace and tab identity. Do not synthesize them outside a Herdr-managed pane. Only variables documented in the current [configuration reference](configuration.md) are consumed; in particular, `HERDR_CHILD_PANES_SERVER_URL` is no longer read.
-4. Do not set `HERDR_CHILD_PANES_AUTH_PROFILE`: Candidate A is approved but unverified, so built-in pane management stays off by design.
+4. `HERDR_CHILD_PANES_AUTH_PROFILE` stays `unset` unless you explicitly opt in: Candidate A is approved and catalog-`VERIFIED` (2026-12-06) but ships disabled by design (`defaultEnabled: false`).
 
 ### Scope and residual risk
 - Linux, same host, same OS user, registered local OpenCode service only. Remote, standalone, unauthenticated servers and other platforms are unsupported.
-- Candidate A adoption is approved only subject to technical verification and explicit opt-in. The latest isolated proof found its dummy credential still visible via Linux `/proc/<pid>/environ` after live-environment scrubbing; an earlier OpenCode log canary match also remains unresolved. These findings block technical verification, so no profile currently authorizes production credential use.
+- Candidate A adoption is approved and its Child flow verification is recorded (2026-12-06). Residual-risk notes below that predate the disposition remain part of the acceptance record; the exec-time `/proc/<pid>/environ` residue question is re-tested in the 2026-12-06 run (the Bun-runtime Child no longer exposed the value there within the observed scope after live-environment scrubbing; see the evidence log). Environment-variable deletion suppresses future child-process inheritance only and does not claim in-memory erasure; the credential risk acceptances R-01–R-04 remain in force. Formal host acceptance is still blocked, so no profile authorizes production credential use.
 - Separately accepted under B01: Herdr operation checks are non-atomic (TOCTOU); this does not authorize credential inheritance or profile activation.
-- Not yet accepted by the Owner: the non-atomic window between the Root's evidence reply and the launcher start.
+- Not accepted by the Owner: nothing outstanding under the current disposition. The non-atomic window between the Root's evidence reply and the launcher start (R-03) is conditionally accepted, bounded by the launch TTL, one-use consumption and revalidation; earlier deferred judgments remain as history in the evidence log.
 - Not verified: formal packaged-product host acceptance, the full AC-01–AC-13 matrix, any authentication profile, and whether `server.info().urls[0]` is the trailing-slash canonical URL the handoff requires. Earlier isolated runtime evidence used a test-only catalog override and is not product acceptance.
 - Owner-generation handoff remains fail-closed: normal disposal without authoritative zero-pane shutdown evidence retains the existing Recovery Marker, so takeover is denied if a pane may remain. No cross-generation pane ledger or new persistence was added.
 - Remaining legacy code: `createAttachLauncher` and `createHerdrClient` are unused by the product path (a test pins this); they are not a supported attach route.
