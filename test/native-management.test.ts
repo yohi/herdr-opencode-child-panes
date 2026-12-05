@@ -687,19 +687,21 @@ describe("Native management opt-in and profile gating", () => {
     expect(w.listeners.size).toBe(0);
   });
 
-  it("keeps Owner-approved Candidate A inert until technical verification is complete", async () => {
+  it("starts native management for the verified and Owner-approved Candidate A profile", async () => {
     const w = await world();
     await w.startRoot(
       { authObservation: fixtureObservation },
       { HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service" },
     );
-    await settle(200);
-    expect(w.listeners.size).toBe(0);
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
     w.created("child", w.rootId);
     w.active("child");
-    await settle(200);
-    expect(w.mutations("pane split")).toHaveLength(0);
-    expect(w.mutations("pane run")).toHaveLength(0);
+    await vi.waitFor(() => expect(w.mutations("pane split")).toHaveLength(1), {
+      timeout: 3_000,
+    });
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), {
+      timeout: 3_000,
+    });
   });
 
   it("still denies every mutation when an approved profile's observation is unknown", async () => {
