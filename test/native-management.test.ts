@@ -10,6 +10,7 @@ import { createGuardedAdapters } from "../src/native-management.js";
 import type { RootRuntime } from "../src/root-runtime.js";
 import { type TuiDependencies, setupTui } from "../src/tui-plugin.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
+import { managedLayoutFixture } from "../test-support/managed-layout-fixture.js";
 
 vi.mock("../src/auth-catalog.js", async (original) =>
   (await import("../test-support/vitest-mocks.js")).createFixtureAuthCatalogMock(original),
@@ -40,6 +41,7 @@ async function world(
     heartbeatMs?: number;
     stallAttachSessionRead?: boolean;
     stallClose?: boolean;
+    managedLayout?: boolean;
   } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "nm-"));
@@ -106,6 +108,12 @@ async function world(
   const panes = new Map<string, Pane>([
     ["root", { pane_id: "root", terminal_id: "rt", workspace_id: "w", tab_id: "t" }],
   ]);
+  const layoutRatios: number[] = [];
+  const layoutChildren = () => [...panes.keys()].filter((id) => id !== "root");
+  const layoutSnapshot = () => ({
+    ...managedLayoutFixture(layoutChildren(), layoutRatios),
+    focused_pane_id: "root",
+  });
   const calls: Array<{ op: string; args: string[] }> = [];
   const serverInfoRequests: Array<{ signal?: AbortSignal } | undefined> = [];
   const sessionGetRequests: Array<{ signal?: AbortSignal } | undefined> = [];
@@ -217,6 +225,23 @@ async function world(
           });
         return JSON.stringify({ result: { pane } });
       }
+      if (args[1] === "layout" && options.managedLayout) {
+        return JSON.stringify({ result: { layout: layoutSnapshot() } });
+      }
+      if (args[1] === "resize" && options.managedLayout) {
+        const paneId = args[args.indexOf("--pane") + 1];
+        const direction = args[args.indexOf("--direction") + 1];
+        const amount = Number(args[args.indexOf("--amount") + 1]);
+        const index = layoutChildren().indexOf(paneId) - (direction === "up" ? 1 : 0);
+        if (index < 0 || index >= layoutRatios.length) throw new Error("bad resize target");
+        layoutRatios[index] += direction === "up" ? -amount : amount;
+        return JSON.stringify({
+          result: {
+            type: "pane_resize",
+            resize: { pane_id: paneId, changed: true, focused_pane_id: "root", layout: layoutSnapshot() },
+          },
+        });
+      }
       if (args[1] === "split") {
         if (options.failSplit) throw new Error("herdr unavailable");
         paneCounter++;
@@ -226,6 +251,7 @@ async function world(
           workspace_id: "w",
           tab_id: "t",
         };
+        if (options.managedLayout && panes.size > 1) layoutRatios.push(0.5);
         panes.set(pane.pane_id, pane);
         return JSON.stringify({ result: { pane } });
       }
@@ -269,6 +295,12 @@ async function world(
           await new Promise<void>((resolve) => {
             releaseClose = resolve;
           });
+        }
+        if (options.managedLayout) {
+          const index = layoutChildren().indexOf(paneId);
+          if (index >= 0 && layoutRatios.length > 0) {
+            layoutRatios.splice(Math.min(index, layoutRatios.length - 1), 1);
+          }
         }
         panes.delete(paneId);
         const cleanup = childCleanups.get(paneId);
@@ -345,6 +377,7 @@ async function world(
 
   return {
     rootId,
+    layoutRatios,
     herdr,
     sessions,
     panes,
@@ -476,6 +509,33 @@ describe("Native TUI child pane management (product entry)", () => {
     expect(w.sessionGetRequests.every((request) => request?.signal instanceof AbortSignal)).toBe(
       true,
     );
+  });
+
+  it("rebalances the owned column after a third attach and a confirmed terminal close", async () => {
+    const w = await world({ managedLayout: true });
+    await w.startRoot({}, { HERDR_CHILD_PANES_MAX: "4" });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+    for (const [id, parent] of [
+      ["child", w.rootId],
+      ["child-b", w.rootId],
+      ["grandchild", "child"],
+    ]) {
+      w.created(id, parent);
+      w.active(id);
+    }
+    await vi.waitFor(() => expect(w.mutations("pane resize")).toHaveLength(1), { timeout: 5_000 });
+    expect(w.layoutRatios[0]).toBeCloseTo(1 / 3);
+    expect(w.layoutRatios[1]).toBeCloseTo(0.5);
+    w.idle("child-b");
+    w.active("child-b");
+    await settle(250);
+    expect(w.mutations("pane close")).toHaveLength(0);
+    w.emit("session.execution.failed", { sessionID: "grandchild", error: { type: "unknown" } });
+    await vi.waitFor(() => expect(w.mutations("pane resize")).toHaveLength(2), { timeout: 5_000 });
+    expect(w.mutations("pane close")[0]?.args).toContain("child-pane-3");
+    expect(w.panes.has("root")).toBe(true);
+    expect(w.panes.size).toBe(3);
+    expect(w.layoutRatios[0]).toBeCloseTo(0.5);
   });
 
   it("closes a deleted child pane and frees capacity", async () => {

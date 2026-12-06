@@ -69,12 +69,13 @@ export function normalizeV2Event(
   // V2.3.2 emits one durable terminal event for a settled busy period.
   // Shutdown preserves the running job for restart continuity; do not close
   // on that interruption or on an unrecognized/missing reason.
+  const reason = record(event.data)?.reason;
   if (
     event.type === "session.execution.succeeded" ||
     event.type === "session.execution.failed" ||
     (event.type === "session.execution.interrupted" &&
-      ["user", "superseded", "inactivity"].includes(String(record(event.data)?.reason)) &&
-      typeof record(event.data)?.reason === "string")
+      typeof reason === "string" &&
+      ["user", "superseded", "inactivity"].includes(reason))
   ) {
     return { type: "session.idle", properties: { sessionID: id } };
   }

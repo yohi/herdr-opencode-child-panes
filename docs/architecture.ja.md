@@ -17,7 +17,8 @@
 このプラグインは 2 つの外部システムに依存しています。
 
 - **Herdr** はペインレイアウトを提供します。プラグインは現在のレイアウトを読み取り、`herdr` CLI を通じて `split`、`resize`、`run`、`close` コマンドを発行します。
-- **OpenCode** はセッションイベントを提供します。プラグインは `session.created`、`session.status`、`session.idle`、`session.deleted`、`message.updated`、`message.part.updated` などの `@opencode-ai/plugin` フックを購読します。
+- **OpenCode** はセッションイベントを提供します。Native Root TUI は公開 `data.listen` を使用し、V2.3.2 の実行開始・終了、ステップ／パート開始、セッション作成・削除、従来の idle 通知を処理します。shutdown 中断は通常の終了として扱いません。
+- **均等化** は追加・クローズ後の実測レイアウトに対し、Root と所有済み Child のみの右側縦スタックで実施します。他者のペイン、不明な形状、ズーム、サイズ不足では安全側に省略します。既存 Guard と非原子的 TOCTOU の制約を維持します。
 
 プラグインは、現在の Herdr ペインがホストするルート OpenCode セッションを識別できる場合にのみ動作します。OpenCode の HTTP API を呼び出したり、自身の `HERDR_PANE_ID` 外のペインを調査したりすることはありません。
 
