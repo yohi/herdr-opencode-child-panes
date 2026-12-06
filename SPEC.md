@@ -116,7 +116,7 @@ The Native TUI adapter validates the public event envelope and maps supported V2
 - **Activity**: `session.execution.started`, `session.step.started`, `session.text.started`, `session.reasoning.started`, or `session.tool.called`, with a valid session ID in the documented payload. Each maps to internal `session.status: busy`.
 - **Idle signals**: V2.3.2 `session.execution.succeeded`, `session.execution.failed`, and `session.execution.interrupted` with user/superseded/inactivity reason, normalized to idle; legacy `session.status` idle and `session.idle` remain supported. Shutdown interruption is not a normal close signal.
 - **Deletion signal**: `session.deleted`.
-- Raw `session.status` values such as `busy`, undocumented event envelopes, missing IDs, and events from a different directory are ignored; they cannot trigger a pane.
+- Raw `session.status` values such as `busy`, undocumented event envelopes and missing IDs are ignored. `session.created` additionally requires a matching directory when the Root directory is supplied; subsequent signals do not establish ownership and are handled against the orchestrator's ownership and lifecycle state.
 
 #### Work signal decision table
 
@@ -171,7 +171,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - The first tracked child stays in `waiting_activity` until the first real activity event.
 - On first activity, the caller pane (`HERDR_PANE_ID`) is split to the right with `--no-focus` at a `2/3` ratio, producing a main:right-column layout of 2:1. Main focus is preserved.
 - The new pane runs the packaged launcher with a non-secret handoff; the passive Child TUI uses `--server` without `--session`, validates the existing target, and navigates through the public router.
-- Subsequent children split the bottom pane of the right column downward at `1/2`. The Native adapter re-reads the actual tab geometry after attach and confirmed close, including rollback. It corrects the right-deep vertical split ratios toward equal shares, top-down, with a bounded number of guarded operations. Every leaf must be the Root or a continuously verified owned child; unknown, foreign, zoomed, too-small or incompatible geometry skips resize. Equal terminal-cell heights are approximate; live AC-02 acceptance remains separate.
+- Subsequent children split the bottom pane of the right column downward at `1/2`. The Native adapter re-reads the actual tab geometry after attach and confirmed close, including rollback. It corrects the right-deep vertical split ratios toward equal shares, top-down, with a bounded number of guarded operations. Every leaf must be the Root or an owned child whose identity is revalidated by the guard before and after resize; unknown, foreign, zoomed, too-small or incompatible geometry skips resize. Equal terminal-cell heights are approximate; live AC-02 acceptance remains separate.
 - `HERDR_CHILD_PANES_DIRECTION` is parsed for compatibility but does not affect this fixed layout.
 
 ### Idle
@@ -236,7 +236,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - Node.js `20.8.0` or later is required at runtime and in CI.
 - The V2 evaluation target is OpenCode `2.3.2`, `@opencode/plugin` and `@opencode/client` `2.3.2`, and Herdr `0.9.4` / protocol `22` on Linux, same host and same OS user. No broad OpenCode `2.1.4+` or later-version compatibility is claimed.
 - V1 maintenance remains on the separate `support/v1.x` branch; this V2 package does not replace or redefine that support policy.
-- The Native TUI event normalizer accepts `session.created`, `session.deleted`, idle `session.status`, `session.idle`, supported `session.execution.succeeded/failed/interrupted` terminal events, `session.execution.started`, `session.step.started`, `session.text.started`, `session.reasoning.started`, and `session.tool.called` only when required payload identity is present and the event is in the Root directory.
+- The Native TUI event normalizer accepts `session.created`, `session.deleted`, idle `session.status`, `session.idle`, supported `session.execution.succeeded/failed/interrupted` terminal events, `session.execution.started`, `session.step.started`, `session.text.started`, `session.reasoning.started`, and `session.tool.called` only when required payload identity is present. `session.created` additionally requires the Root directory match; subsequent signals are subject to ownership and lifecycle gates, rather than a per-event directory check.
 - The package uses the public Native TUI plugin definition and public client/router interfaces. Registry installation through `opencode plugin add` has not been verified; P01 loader evidence is scoped to a local-directory plugin on OpenCode `2.3.2`.
 - No separate OMO compatibility claim is made; host-level background-agent, shell, and compaction scenarios remain in the AC-10 acceptance matrix.
 
