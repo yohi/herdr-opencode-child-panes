@@ -171,9 +171,13 @@ export async function buildPassiveChildLaunch(
     if (!fresh || !correlatePassiveTarget(encoded, fresh)) return;
 
     // The credential exists only inside the returned plan, so the spawn target
-    // is selected and verified before any credential is prepared.
+    // is selected and verified before any credential is prepared. Evidence is
+    // revalidated once more after executable resolution so a Root revocation or
+    // expiry during that verification cannot yield a credential-bearing plan.
     const executable = await input.resolveExecutable({ pid: info.pid, version: info.version });
     if (executable === undefined || !isSpawnableExecutablePath(executable)) return;
+    const final = await input.launchEvidence?.();
+    if (!final || !correlatePassiveTarget(encoded, final)) return;
 
     return {
       command: executable,

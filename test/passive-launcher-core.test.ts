@@ -86,6 +86,53 @@ describe("Candidate A passive child launch planning", () => {
     expect(discover).not.toHaveBeenCalled();
   });
 
+  it("rejects after executable resolution when the Root evidence is revoked", async () => {
+    const discover = vi.fn(async () => endpoint);
+    const resolveExecutable = vi.fn(async () => verifiedExecutable);
+    let reads = 0;
+    const launchEvidence = vi.fn(async () => {
+      reads += 1;
+      return reads > 3 ? undefined : target;
+    });
+    const plan = await buildPassiveChildLaunch({
+      encodedTarget,
+      environment: parentEnv,
+      launchEvidence,
+      verifyPane: async () => true,
+      consumeLaunch: async () => true,
+      resolveExecutable,
+      discover,
+      inspect: async () => serverInfo,
+    });
+    expect(plan).toBeUndefined();
+    expect(launchEvidence).toHaveBeenCalledTimes(4);
+    expect(resolveExecutable).toHaveBeenCalledTimes(1);
+    expect(discover).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects after executable resolution when the Root evidence has expired", async () => {
+    const discover = vi.fn(async () => endpoint);
+    const resolveExecutable = vi.fn(async () => verifiedExecutable);
+    let reads = 0;
+    const launchEvidence = vi.fn(async () => {
+      reads += 1;
+      return reads > 3 ? { ...target, issuedAt: 1, expiresAt: 2 } : target;
+    });
+    const plan = await buildPassiveChildLaunch({
+      encodedTarget,
+      environment: parentEnv,
+      launchEvidence,
+      verifyPane: async () => true,
+      consumeLaunch: async () => true,
+      resolveExecutable,
+      discover,
+      inspect: async () => serverInfo,
+    });
+    expect(plan).toBeUndefined();
+    expect(launchEvidence).toHaveBeenCalledTimes(4);
+    expect(resolveExecutable).toHaveBeenCalledTimes(1);
+  });
+
   it("uses only the discovered loopback service and confines its credential to the OpenCode child env", async () => {
     const discover = vi.fn(async (version: string) => {
       expect(version).toBe(target.server.version);
