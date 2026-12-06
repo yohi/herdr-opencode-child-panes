@@ -517,18 +517,34 @@ describe("Native TUI child pane management (product entry)", () => {
   });
 
   it("rebalances the owned column after a third attach and a confirmed terminal close", async () => {
-    const w = await world({ managedLayout: true });
+    const w = await world({ managedLayout: true, heartbeatMs: 2_000 });
     await w.startRoot({}, { HERDR_CHILD_PANES_MAX: "4" });
     await vi.waitFor(() => expect(w.listeners.size).toBe(1));
-    for (const [id, parent] of [
+    const children = [
       ["child", w.rootId],
       ["child-b", w.rootId],
       ["grandchild", "child"],
-    ]) {
+    ];
+    for (const [i, [id, parent]] of children.entries()) {
       w.created(id, parent);
       w.active(id);
+      await vi.waitFor(
+        () => {
+          expect(w.mutations("pane run")).toHaveLength(i + 1);
+          expect(w.routeSessionIds()).toContain(id);
+        },
+        { timeout: 3_000 },
+      );
+      // Stable first status pulse and Root attach confirmation before the next split.
+      await settle(100);
     }
-    await vi.waitFor(() => expect(w.mutations("pane resize")).toHaveLength(1), { timeout: 5_000 });
+    await vi.waitFor(
+      () => {
+        expect(w.panes.size).toBe(4);
+        expect(w.mutations("pane resize"), "initial rebalance").toHaveLength(1);
+      },
+      { timeout: 3_000 },
+    );
     expect(w.layoutRatios[0]).toBeCloseTo(1 / 3);
     expect(w.layoutRatios[1]).toBeCloseTo(0.5);
     w.idle("child-b");
@@ -536,12 +552,18 @@ describe("Native TUI child pane management (product entry)", () => {
     await settle(250);
     expect(w.mutations("pane close")).toHaveLength(0);
     w.emit("session.execution.failed", { sessionID: "grandchild", error: { type: "unknown" } });
-    await vi.waitFor(() => expect(w.mutations("pane resize")).toHaveLength(2), { timeout: 5_000 });
+    await vi.waitFor(
+      () => {
+        expect(w.mutations("pane close")).toHaveLength(1);
+        expect(w.mutations("pane resize"), "post-close rebalance").toHaveLength(2);
+      },
+      { timeout: 3_000 },
+    );
     expect(w.mutations("pane close")[0]?.args).toContain("child-pane-3");
     expect(w.panes.has("root")).toBe(true);
     expect(w.panes.size).toBe(3);
     expect(w.layoutRatios[0]).toBeCloseTo(0.5);
-  });
+  }, 15_000);
 
   it("closes a deleted child pane and frees capacity", async () => {
     const w = await world({ heartbeatMs: 2_000 });
