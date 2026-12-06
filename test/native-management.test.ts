@@ -60,6 +60,7 @@ async function world(
   addSession("stranger", "other-root", 6);
 
   const stores = new Map<string, object>();
+  const publishedRouteSessionIds: string[] = [];
   let statusWriteCount = 0;
   let nextStatusWriteGate:
     | {
@@ -86,6 +87,17 @@ async function world(
             }
           }
           update(state);
+          if (key.endsWith("-status")) {
+            const value = (state as { value?: unknown }).value;
+            if (
+              typeof value === "object" &&
+              value !== null &&
+              "routeSessionId" in value &&
+              typeof value.routeSessionId === "string"
+            ) {
+              publishedRouteSessionIds.push(value.routeSessionId);
+            }
+          }
         },
       ] as const;
     },
@@ -344,6 +356,7 @@ async function world(
     listeners,
     childViews,
     childCleanups,
+    routeSessionIds: () => [...publishedRouteSessionIds],
     stalledReadStarted,
     get stalledReadSignal() {
       return stalledReadSignal;
@@ -609,7 +622,7 @@ describe("Native TUI child pane management (product entry)", () => {
     const child = w.childViews.get("child-pane-1");
     if (!child) throw new Error("child view unavailable");
     child.setRoute({ type: "session", sessionID: "child-b" });
-    await settle(100);
+    await vi.waitFor(() => expect(w.routeSessionIds()).toContain("child-b"));
     w.sessions.delete("child");
     w.emit("session.deleted", { sessionID: "child" });
     await settle(300);
