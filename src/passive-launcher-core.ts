@@ -1,3 +1,4 @@
+import { isSpawnableExecutablePath } from "./child-executable.js";
 import {
   type PassiveTarget,
   correlatePassiveTarget,
@@ -22,7 +23,8 @@ export interface PassiveServerInfo {
 }
 
 export interface PassiveChildLaunchPlan {
-  readonly command: "opencode";
+  /** Absolute, verified Child executable; never resolved through PATH. */
+  readonly command: string;
   readonly args: readonly [string, "--server", string];
   readonly environment: Readonly<Record<string, string>>;
 }
@@ -36,6 +38,14 @@ export interface BuildPassiveChildLaunchInput {
   readonly verifyPane?: (target: PassiveTarget) => Promise<boolean>;
   /** Atomic one-use launcher admission, separate from child navigation replay protection. */
   readonly consumeLaunch?: (encoded: string, expected: PassiveTarget) => Promise<boolean>;
+  /**
+   * Selects the spawn target for the credential-carrying Child from the
+   * authenticated service identity; absence or an unusable result denies the
+   * whole launch before any credential leaves the launcher process.
+   */
+  readonly resolveExecutable: (server: { pid: number; version: string }) => Promise<
+    string | undefined
+  >;
   readonly discover: (version: string) => Promise<DiscoveredServiceEndpoint | undefined>;
   readonly inspect: (endpoint: DiscoveredServiceEndpoint) => Promise<PassiveServerInfo>;
 }
@@ -160,8 +170,17 @@ export async function buildPassiveChildLaunch(
     const fresh = await input.launchEvidence?.();
     if (!fresh || !correlatePassiveTarget(encoded, fresh)) return;
 
+    // The credential exists only inside the returned plan, so the spawn target
+    // is selected and verified before any credential is prepared. Evidence is
+    // revalidated once more after executable resolution so a Root revocation or
+    // expiry during that verification cannot yield a credential-bearing plan.
+    const executable = await input.resolveExecutable({ pid: info.pid, version: info.version });
+    if (executable === undefined || !isSpawnableExecutablePath(executable)) return;
+    const final = await input.launchEvidence?.();
+    if (!final || !correlatePassiveTarget(encoded, final)) return;
+
     return {
-      command: "opencode",
+      command: executable,
       args: [target.child.location.directory, "--server", target.server.canonicalUrl],
       environment: childEnvironment(input.environment, encoded, endpoint.auth.password),
     };

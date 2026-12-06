@@ -3,6 +3,11 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { OpenCode } from "@opencode/client/promise";
 import { type Endpoint, Service } from "@opencode/client/service";
+import {
+  resolveVerifiedChildExecutable,
+  terminateUnverifiedChild,
+  verifySpawnedExecutable,
+} from "./child-executable.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
 import { buildPassiveChildLaunch } from "./passive-launcher-core.js";
 import { consumeLauncherTarget } from "./passive-replay.js";
@@ -27,6 +32,10 @@ async function main(): Promise<number> {
     },
     consumeLaunch: async (encoded, expected) =>
       (await consumeLauncherTarget(encoded, expected)) !== undefined,
+    // Only the kernel-attested image of the authenticated service process may
+    // carry the credential; anything else fails the launch closed.
+    resolveExecutable: (server) =>
+      resolveVerifiedChildExecutable({ server, parentEnvironment: process.env }),
     discover: (version) => Service.discover({ version }),
     inspect: async (endpoint) => {
       const client = OpenCode.make({
@@ -59,6 +68,16 @@ async function main(): Promise<number> {
     });
     child.once("exit", (code, signal) => {
       finish(code ?? (signal ? 128 : 1));
+    });
+    // Re-bind the spawned image to the verified executable; kill on any
+    // mismatch or unverifiable result so an unverified program never keeps
+    // holding the credential.
+    void verifySpawnedExecutable(child, plan.command).then((check) => {
+      if (!terminateUnverifiedChild(child, check)) return;
+      process.stderr.write(
+        "[herdr-child-panes] Child executable verification failed; terminated.\n",
+      );
+      finish(1);
     });
   });
 }

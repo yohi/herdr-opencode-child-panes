@@ -60,6 +60,7 @@ async function world(
   addSession("stranger", "other-root", 6);
 
   const stores = new Map<string, object>();
+  const publishedRouteSessionIds: string[] = [];
   let statusWriteCount = 0;
   let nextStatusWriteGate:
     | {
@@ -86,6 +87,17 @@ async function world(
             }
           }
           update(state);
+          if (key.endsWith("-status")) {
+            const value = (state as { value?: unknown }).value;
+            if (
+              typeof value === "object" &&
+              value !== null &&
+              "routeSessionId" in value &&
+              typeof value.routeSessionId === "string"
+            ) {
+              publishedRouteSessionIds.push(value.routeSessionId);
+            }
+          }
         },
       ] as const;
     },
@@ -344,6 +356,7 @@ async function world(
     listeners,
     childViews,
     childCleanups,
+    routeSessionIds: () => [...publishedRouteSessionIds],
     stalledReadStarted,
     get stalledReadSignal() {
       return stalledReadSignal;
@@ -609,7 +622,7 @@ describe("Native TUI child pane management (product entry)", () => {
     const child = w.childViews.get("child-pane-1");
     if (!child) throw new Error("child view unavailable");
     child.setRoute({ type: "session", sessionID: "child-b" });
-    await settle(100);
+    await vi.waitFor(() => expect(w.routeSessionIds()).toContain("child-b"));
     w.sessions.delete("child");
     w.emit("session.deleted", { sessionID: "child" });
     await settle(300);
@@ -687,19 +700,21 @@ describe("Native management opt-in and profile gating", () => {
     expect(w.listeners.size).toBe(0);
   });
 
-  it("keeps Owner-approved Candidate A inert until technical verification is complete", async () => {
+  it("starts native management for the verified and Owner-approved Candidate A profile", async () => {
     const w = await world();
     await w.startRoot(
       { authObservation: fixtureObservation },
       { HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service" },
     );
-    await settle(200);
-    expect(w.listeners.size).toBe(0);
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
     w.created("child", w.rootId);
     w.active("child");
-    await settle(200);
-    expect(w.mutations("pane split")).toHaveLength(0);
-    expect(w.mutations("pane run")).toHaveLength(0);
+    await vi.waitFor(() => expect(w.mutations("pane split")).toHaveLength(1), {
+      timeout: 3_000,
+    });
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), {
+      timeout: 3_000,
+    });
   });
 
   it("still denies every mutation when an approved profile's observation is unknown", async () => {

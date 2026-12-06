@@ -2,7 +2,7 @@
 
 This document is the canonical technical specification for `herdr-opencode-child-panes`. It defines scope, architecture, module responsibilities, state transitions, lifecycle semantics, capacity behavior, failure handling, security guarantees, compatibility commitments, and acceptance invariants. For a human-readable introduction to the architecture and control flow, see [docs/architecture.md](docs/architecture.md). For the complete configuration reference, see [docs/configuration.md](docs/configuration.md).
 
-> **Current V2 contract:** The V2 product entry is the Native TUI export (`./tui`) for the fixed OpenCode 2.3.2 / Herdr 0.9.4 profile. The former server-plugin entry is retired. Candidate A adoption is Owner-approved, but technical verification is `UNVERIFIED`; the catalog also requires explicit opt-in, and management remains disabled until both approval and verification plus matching runtime evidence exist. The V2 compatibility design and migration guide contain the current safety contract and acceptance status. The legacy command/event details below are superseded wherever they differ from those documents; shared lifecycle invariants remain applicable.
+> **Current V2 contract:** The V2 product entry is the Native TUI export (`./tui`) for the fixed OpenCode 2.3.2 / Herdr 0.9.4 profile. The former server-plugin entry is retired. Candidate A adoption is Owner-approved and the catalog records it `VERIFIED` with `defaultEnabled: false` (2026-12-06 Child-flow evidence, see the feasibility evidence log's current-state section); management additionally requires explicit opt-in and matching runtime authentication evidence, and formal host acceptance remains incomplete, so production activation and release stay on HOLD. The legacy command/event details below are superseded wherever they differ from those documents; shared lifecycle invariants remain applicable.
 
 ## 1. Scope and non-goals
 
@@ -14,7 +14,7 @@ This document is the canonical technical specification for `herdr-opencode-child
 - Managing pane lifecycle: activity-triggered creation, idle timeout, deletion, guarded close, and reopen of the same existing session.
 - Enforcing a configurable maximum number of child panes.
 - Preventing plugin failures or unknown operation outcomes from affecting unrelated panes or sessions.
-- Keeping credentials out of Herdr commands, argv, URLs, logs, and newly persisted data; the currently unresolved `/proc/<pid>/environ` exposure keeps Candidate A unverified.
+- Keeping credentials out of Herdr commands, argv, URLs, logs, and newly persisted data; a credential-carrying Child spawn requires a verified executable target and denies unverified targets fail-closed.
 
 ### Non-goals
 
@@ -51,6 +51,7 @@ The legacy `setupV2` server entry is retired and cannot mutate Herdr. Public Ope
 | `src/v2-events.ts` | Normalizes public OpenCode 2.3.2 TUI event envelopes; unknown shapes are ignored. |
 | `src/root-evidence.ts` / `src/passive-attach.ts` | Issue/validate non-secret Root launch evidence and existing-session Child handoff. |
 | `src/passive-launcher.ts` / `src/passive-launcher-core.ts` | Discover the registered local service, verify the fixed server, and launch a passive Child TUI. |
+| `src/child-executable.ts` | Select and verify the credential-carrying Child spawn target from the authenticated service's kernel-attested image; re-bind after spawn. |
 | `src/guarded-herdr-client.ts` / `src/native-management.ts` | Enforce owner/pane evidence and result classification for Herdr mutations; reject unproven operations. |
 | `src/pane-orchestrator.ts` / `src/child-session-registry.ts` | Activity-triggered lifecycle, idle/reopen/delete behavior, and owner-generation capacity ledger. |
 | `src/async-queue.ts` | Serializes lifecycle operations and guarded mutations. |
@@ -224,8 +225,9 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 
 - The retired server-plugin entry performs no Herdr mutation. Native pane mutations pass through the owner-generation guard and serialized orchestrator; an unknown result is quarantined rather than blindly retried.
 - Herdr startup commands contain a non-secret handoff; credentials are not placed in Herdr argv, a URL, or a shell command.
-- Candidate A currently places the registered service credential in the passive Child TUI startup environment. Dummy values remained visible in Linux `/proc/<pid>/environ` after live-environment scrubbing, and an earlier OpenCode log canary match is unresolved. This profile is `UNVERIFIED`, disabled, and not a production-safe credential boundary.
-- Root ownership and the Root-evidence-to-launcher interval are not an atomic cross-process guarantee. B01's accepted non-atomic Herdr-operation boundary does not accept credential exposure or the deferred launcher window.
+- Candidate A places the registered service credential in the passive Child TUI startup environment. The 2026-12-06 RV-05 observation directly found the authorized injected value still present in the Child's Linux `/proc/<pid>/environ` after scrubbing; this is the kernel-visible exec-time environment, not evidence that a later subprocess inherited the value. The earlier same-day interpretation that Bun-runtime scrubbing left no such residue may reflect a measurement error and is superseded by the RV-05 observation. Deleting from `process.env` suppresses inheritance into future subprocesses but does not rewrite `/proc/<pid>/environ` or erase process memory. The unrelated historical OpenCode log canary remains accepted with limitations (R-04). The catalog profile is `VERIFIED` with `defaultEnabled: false`; R-01–R-04 Owner risk acceptances remain in force, and formal host acceptance still bounds production use.
+- The credential-carrying Child spawn target is the kernel-attested executable image (`/proc/<pid>/exe`) of the already authenticated service process, re-checked before any credential is placed into the Child environment by a credential-free version probe against the verified service version, and re-bound after spawn with mismatch treated as fatal. The launcher acquires the credential together with the service discovery it needs to establish that identity; the Child environment that carries it is constructed only after the executable target verification succeeds. PATH candidates, wrappers, interpreter indirection, and unverified fallbacks never receive the credential; when a trusted target cannot be established, the Child launch is denied fail-closed. The verification-to-spawn window is not an OS-level executable integrity guarantee and remains documented residual risk.
+- Root ownership and the Root-evidence-to-launcher interval are not an atomic cross-process guarantee. B01's accepted non-atomic Herdr-operation boundary holds; the launcher window (R-03) is conditionally accepted by the Owner bounded by the launch TTL, one-use consumption and revalidation, with earlier deferrals kept as history in the evidence log.
 - OpenCode session reads and routing use public TUI APIs. The plugin is not intended to create, delete, interrupt, prompt, or update OpenCode sessions; formal before/after host inventory remains part of blocked acceptance.
 - The plugin may only mutate panes proven by the current Herdr owner and generation. Same-host / same-OS-user access to process memory and `/proc` remains outside the security guarantee.
 
@@ -241,7 +243,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 ## 10. Acceptance criteria / invariants
 
 - The Root initializes only when Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SESSION`, and `HERDR_SOCKET_PATH`, and `HERDR_CHILD_PANES` is not explicitly disabled. The passive Child also requires workspace and tab identity.
-- Pane management remains disabled unless an explicitly selected catalog profile is both `VERIFIED` and `APPROVED` and runtime authentication evidence matches; Candidate A is currently unverified.
+- Pane management remains disabled unless an explicitly selected catalog profile is both `VERIFIED` and `APPROVED` and runtime authentication evidence matches; Candidate A now satisfies the catalog (`VERIFIED`/`APPROVED`) but ships `defaultEnabled: false`, so it starts only under explicit opt-in.
 - Every tracked child session is in exactly one state at a time.
 - A pane is created only after a supported V2 activity event for a tracked child session; raw busy status alone never creates a pane.
 - The caller pane always keeps focus during child-pane creation.
@@ -250,7 +252,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - Invalid configuration values fall back to documented defaults without throwing.
 - Capacity is never exceeded because one shared ledger accounts for reservations, created panes, isolated panes, and unconfirmed close outcomes while creation and close operations are serialized.
 - A Herdr adapter error does not authorize unguarded cleanup or blind retry.
-- Credentials are not passed through Herdr argv, URL, or shell command; complete process/log non-exposure is not guaranteed, so the current credential profile remains disabled.
+- Credentials are not passed through Herdr argv, URL, or shell command; complete process/log non-exposure is not guaranteed, and the residual credential risks stay bounded by the R-01–R-04 acceptances with the verified-but-default-disabled profile and the verified executable requirement limiting exposure to explicit opt-in.
 - One managed child session owns at most one managed pane at any time.
 - A session cannot be reopened after it has reached terminal `closed`.
 - A session is not split before the old pane close settles; successor reopen is serialized behind the close through the same `AsyncQueue`.

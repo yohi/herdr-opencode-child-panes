@@ -3,16 +3,16 @@ import { lookupAuthPolicy } from "../src/auth-catalog.js";
 import { checkAuthProfile } from "../src/auth-profile.js";
 
 describe("Candidate A authentication policy", () => {
-  it("records Owner approval separately from pending technical verification", () => {
+  it("records the observed full Child-flow verification after disposition", () => {
     expect(lookupAuthPolicy("candidate-a-local-service")).toEqual({
-      verification: "UNVERIFIED",
+      verification: "VERIFIED",
       adoption: "APPROVED",
       opencodeVersion: "2.3.2",
       herdrVersion: "0.9.4",
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
-      evidence: "task-5-candidate-a-verification-pending",
+      evidence: "evidence-2026-12-06-child-flow-observed",
     });
   });
 
@@ -22,7 +22,7 @@ describe("Candidate A authentication policy", () => {
     expect(lookupAuthPolicy("unauthenticated")?.adoption).toBe("NOT_APPROVED");
   });
 
-  it("does not treat Owner approval or matching observations as technical verification", () => {
+  it("admits matching authenticated observations after verified disposition", () => {
     const server = { pid: 42, version: "2.3.2", canonicalUrl: "http://127.0.0.1:3000/" };
     expect(
       checkAuthProfile("candidate-a-local-service", server, {
@@ -32,6 +32,6 @@ describe("Candidate A authentication policy", () => {
         credential: "present",
         authentication: "authenticated",
       }).allowed,
-    ).toBe(false);
+    ).toBe(true);
   });
 });

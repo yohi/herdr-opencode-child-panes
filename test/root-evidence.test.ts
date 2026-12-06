@@ -132,6 +132,7 @@ function launchInput(
       launchEvidence: createRootEvidenceProvider({ encodedTarget: encoded }),
       verifyPane: async () => true,
       consumeLaunch: async () => true,
+      resolveExecutable: async () => "/workspace/verified-opencode",
       discover,
       inspect: async () => ({
         pid: target.server.pid,
@@ -166,6 +167,7 @@ async function launcherBundle(): Promise<string> {
           launchEvidence: createRootEvidenceProvider({ encodedTarget: encoded }),
           verifyPane: async () => true,
           consumeLaunch: async (e, x) => (await consumeLauncherTarget(e, x)) !== undefined,
+          resolveExecutable: async () => "/workspace/verified-opencode",
           discover: async () => {
             discovered++;
             return { url: target.server.canonicalUrl, auth: { type: "basic", username: "opencode", password: "dummy-bridge-password" } };
