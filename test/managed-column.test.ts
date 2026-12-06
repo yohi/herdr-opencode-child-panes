@@ -26,8 +26,12 @@ describe("managed column layout", () => {
     const ids = ["c1", "c2"];
     const result = planManagedColumn(layout([0.25]), root, ids);
     expect(result?.resize).toEqual({ paneId: "c1", direction: "down", amount: 0.25 });
-    expect(sameResize(result?.resize, { paneId: "c1", direction: "down", amount: 0.25 })).toBe(true);
-    expect(sameResize(result?.resize, { paneId: "c1", direction: "down", amount: 0.2 })).toBe(false);
+    expect(sameResize(result?.resize, { paneId: "c1", direction: "down", amount: 0.25 })).toBe(
+      true,
+    );
+    expect(sameResize(result?.resize, { paneId: "c1", direction: "down", amount: 0.2 })).toBe(
+      false,
+    );
     expect(planManagedColumn(layout([0.75]), root, ids)?.resize).toEqual({
       paneId: "c2",
       direction: "up",

@@ -147,11 +147,9 @@ export function createRootRuntime(input: {
     resizeBoundary: async (paneId, request) => {
       const root = owner.getBinding().pane;
       if (stopped || !launchByPane.has(paneId)) return;
-      const column = planManagedColumn(
-        await herdr.getLayoutSnapshot(root.paneId),
-        root,
-        [...launchByPane.keys()],
-      );
+      const column = planManagedColumn(await herdr.getLayoutSnapshot(root.paneId), root, [
+        ...launchByPane.keys(),
+      ]);
       if (!column || (request && !sameResize(column.resize, request))) return;
       return { complete: true, affected: column.affected };
     },

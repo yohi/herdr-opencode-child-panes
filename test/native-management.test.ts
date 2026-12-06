@@ -238,7 +238,12 @@ async function world(
         return JSON.stringify({
           result: {
             type: "pane_resize",
-            resize: { pane_id: paneId, changed: true, focused_pane_id: "root", layout: layoutSnapshot() },
+            resize: {
+              pane_id: paneId,
+              changed: true,
+              focused_pane_id: "root",
+              layout: layoutSnapshot(),
+            },
           },
         });
       }
