@@ -3,7 +3,11 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { OpenCode } from "@opencode/client/promise";
 import { type Endpoint, Service } from "@opencode/client/service";
-import { resolveVerifiedChildExecutable, verifySpawnedExecutable } from "./child-executable.js";
+import {
+  resolveVerifiedChildExecutable,
+  terminateUnverifiedChild,
+  verifySpawnedExecutable,
+} from "./child-executable.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
 import { buildPassiveChildLaunch } from "./passive-launcher-core.js";
 import { consumeLauncherTarget } from "./passive-replay.js";
@@ -66,11 +70,13 @@ async function main(): Promise<number> {
       finish(code ?? (signal ? 128 : 1));
     });
     // Re-bind the spawned image to the verified executable; kill on any
-    // difference so an unverified program never keeps holding the credential.
+    // mismatch or unverifiable result so an unverified program never keeps
+    // holding the credential.
     void verifySpawnedExecutable(child, plan.command).then((check) => {
-      if (check !== "mismatch") return;
-      child.kill("SIGKILL");
-      process.stderr.write("[herdr-child-panes] Verified child executable mismatch; terminated.\n");
+      if (!terminateUnverifiedChild(child, check)) return;
+      process.stderr.write(
+        "[herdr-child-panes] Child executable verification failed; terminated.\n",
+      );
       finish(1);
     });
   });

@@ -140,15 +140,28 @@ export async function resolveVerifiedChildExecutable(input: {
   }
 }
 
-export type SpawnedExecutableCheck = "match" | "mismatch" | "exited";
+export type SpawnedExecutableCheck = "match" | "mismatch" | "exited" | "unverifiable";
+
+export function terminateUnverifiedChild(
+  child: Pick<ChildProcess, "kill">,
+  check: SpawnedExecutableCheck,
+): boolean {
+  if (check !== "mismatch" && check !== "unverifiable") return false;
+  child.kill("SIGKILL");
+  return true;
+}
 
 export interface SpawnedExecutableDeps {
-  readonly readExecutableImage: (pid: number) => Promise<string | undefined>;
+  readonly readExecutableImage: (pid: number) => Promise<string>;
   readonly delay: (ms: number) => Promise<void>;
   readonly attempts: number;
 }
 
-/** Re-binds the spawned child to the verified executable; mismatch is fatal. */
+function hasErrorCode(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+/** Re-binds the spawned child to the verified executable; mismatch or uncertainty is fatal. */
 export async function verifySpawnedExecutable(
   child: Pick<ChildProcess, "pid">,
   expectedExecutable: string,
@@ -157,19 +170,16 @@ export async function verifySpawnedExecutable(
   const pid = child.pid;
   if (pid === undefined) return "exited";
   const readExecutableImage =
-    deps?.readExecutableImage ??
-    (async (target: number) => {
-      try {
-        return await readlink(`/proc/${target}/exe`);
-      } catch {
-        return undefined;
-      }
-    });
+    deps?.readExecutableImage ?? ((target: number) => readlink(`/proc/${target}/exe`));
   const delay = deps?.delay ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   const attempts = deps?.attempts ?? SPAWNED_IMAGE_ATTEMPTS;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const image = await readExecutableImage(pid);
-    if (image === undefined) return "exited";
+    let image: string;
+    try {
+      image = await readExecutableImage(pid);
+    } catch (error) {
+      return hasErrorCode(error, "ENOENT") ? "exited" : "unverifiable";
+    }
     if (image === expectedExecutable) return "match";
     if (attempt < attempts - 1) await delay(SPAWNED_IMAGE_RETRY_DELAY_MS);
   }

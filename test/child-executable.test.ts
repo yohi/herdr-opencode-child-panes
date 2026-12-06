@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildProbeEnvironment,
   resolveVerifiedChildExecutable,
+  terminateUnverifiedChild,
   verifySpawnedExecutable,
 } from "../src/child-executable.js";
 
@@ -195,13 +197,48 @@ describe("spawned executable binding", () => {
     expect(check).toBe("mismatch");
   });
 
-  it("treats an already-exited child as exited instead of mismatched (EXE-12)", async () => {
+  it("treats an ENOENT image read as an exited child (EXE-12)", async () => {
     const check = await verifySpawnedExecutable({ pid: 4242 }, verifiedExecutable, {
-      readExecutableImage: async () => undefined,
+      readExecutableImage: async () => {
+        throw Object.assign(new Error("process exited"), { code: "ENOENT" });
+      },
       delay: () => Promise.resolve(),
       attempts: 2,
     });
     expect(check).toBe("exited");
+  });
+
+  it("treats a non-ENOENT image read failure as unverifiable (EXE-12)", async () => {
+    const check = await verifySpawnedExecutable({ pid: 4242 }, verifiedExecutable, {
+      readExecutableImage: async () => {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      },
+      delay: () => Promise.resolve(),
+      attempts: 2,
+    });
+    expect(check).toBe("unverifiable");
+  });
+
+  it.runIf(process.platform === "linux")("classifies a missing /proc image as exited", async () => {
+    const check = await verifySpawnedExecutable(
+      { pid: Number.MAX_SAFE_INTEGER },
+      verifiedExecutable,
+    );
+    expect(check).toBe("exited");
+  });
+
+  it("terminates a spawned child when its executable image is unverifiable", async () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1_000)"], {
+      stdio: "ignore",
+    });
+    try {
+      expect(terminateUnverifiedChild(child, "unverifiable")).toBe(true);
+      const [code, signal] = await once(child, "exit");
+      expect(code).toBeNull();
+      expect(signal).toBe("SIGKILL");
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
   });
 
   it("treats an unreportable child as exited instead of mismatched (EXE-12)", async () => {
