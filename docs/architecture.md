@@ -1,24 +1,24 @@
 # Architecture
 
-This page describes the V2 Native TUI design. The implementation is not production-ready: Candidate A is Owner-approved but technically `UNVERIFIED`, pane management requires both verification and explicit opt-in, and formal host acceptance is blocked. See the [migration guide](migration-v2.md) and [acceptance record](superpowers/evidence/2026-11-25-opencode-v2.3.2-feasibility.md).
+This page describes the V2 Native TUI design. The implementation is not production-ready: Candidate A is Owner-approved and catalog-`VERIFIED` (2026-12-06 Child-flow evidence) with `defaultEnabled: false`, pane management additionally requires explicit opt-in and matching runtime authentication evidence, and formal host acceptance is blocked. See the [migration guide](migration-v2.md) and [acceptance record](superpowers/evidence/2026-11-25-opencode-v2.3.2-feasibility.md).
 
 ## Current entry points
 
 - The package's `./tui` export is the Native TUI entry for the fixed OpenCode `2.3.2` / Herdr `0.9.4` evaluation profile.
 - The package's `.` / `setupV2` server-plugin entry is retired. It does not subscribe to events or mutate Herdr; it only prints a migration warning.
-- Loading the TUI entry alone does not enable pane management. The profile must be explicitly selected, catalogued as both `VERIFIED` and `APPROVED`, and match runtime authentication evidence. Candidate A is currently `UNVERIFIED`, so no profile passes the gate.
+- Loading the TUI entry alone does not enable pane management. The profile must be explicitly selected, catalogued as both `VERIFIED` and `APPROVED`, and match runtime authentication evidence. Candidate A passes the catalog (`VERIFIED`/`APPROVED`) but ships `defaultEnabled: false`, so it starts only under explicit opt-in.
 
 ## Root and Child roles
 
-A Root TUI identifies its Herdr pane and OpenCode root session, acquires exclusive ownership, and filters public TUI events to its owned descendants. Root management is opt-in and disabled in the current catalog. A Child TUI is passive for its entire lifetime: it cannot acquire a Root owner or recursively manage more panes.
+A Root TUI identifies its Herdr pane and OpenCode root session, acquires exclusive ownership, and filters public TUI events to its owned descendants. Root management is opt-in and the verified Candidate A profile ships `defaultEnabled: false`. A Child TUI is passive for its entire lifetime: it cannot acquire a Root owner or recursively manage more panes.
 
-When enabled for a verified profile, a Root may request a guarded split and launch the packaged child launcher with a non-secret handoff. The launcher revalidates Root evidence and discovers the registered local service. The Child validates the target, connects to that service, and uses the public router to navigate to the existing session. It does not pass `--session`, create a session, or fall back to the retired server-plugin attach route. Completion is accepted only after Root correlation and fresh Child evidence.
+When enabled for a verified profile, a Root may request a guarded split and launch the packaged child launcher with a non-secret handoff. The launcher revalidates Root evidence, discovers the registered local service, and verifies the Child spawn target against the service's kernel-attested executable image plus a credential-free version probe before any credential exists; an unverifiable target denies the launch fail-closed. The Child validates the target, connects to that service, and uses the public router to navigate to the existing session. It does not pass `--session`, create a session, or fall back to the retired server-plugin attach route. Completion is accepted only after Root correlation and fresh Child evidence.
 
 ## Ownership and mutation boundary
 
 Herdr mutations are serialized and pass through the owner-generation and pane-identity guard. Operations are revalidated around each call. Herdr does not provide an atomic operation-time identity precondition, so an unknown mutation result is not blindly retried; unresolved panes remain quarantined and count against capacity. The current layout contract allows guarded split/run/close only; resize is denied. A Recovery Marker is retained when shutdown cannot authoritatively establish that no managed pane remains.
 
-OpenCode reads use the public TUI client for server/session identity and routing; the plugin is not intended to create, delete, interrupt, prompt, or update OpenCode sessions. Candidate A currently places service credentials in the passive Child TUI startup environment. Dummy values remained visible in Linux `/proc/<pid>/environ` after live-environment scrubbing, and a historical OpenCode log canary match remains unresolved. This blocks technical verification; the credential path is not a production-safe boundary.
+OpenCode reads use the public TUI client for server/session identity and routing; the plugin is not intended to create, delete, interrupt, prompt, or update OpenCode sessions. Candidate A places service credentials in the passive Child TUI startup environment. One earlier isolated task observed dummy values visible in Linux `/proc/<pid>/environ` after live-environment scrubbing with an unresolved log canary; the 2026-12-06 re-test observed no such residue within its scope and recorded the full Child flow. Environment-variable deletion suppresses child-process inheritance only and is not in-memory erasure; R-01–R-04 risk acceptances remain in force and host acceptance still bounds production use.
 
 ## Scope and status
 
