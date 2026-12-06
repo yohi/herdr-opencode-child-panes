@@ -104,6 +104,8 @@ export interface CreatePaneOrchestratorOptions {
   readonly config: HerdrChildPanesConfig;
   /** Adapter for invoking Herdr CLI commands. */
   readonly herdrClient: HerdrClient;
+  /** Native adapter derives a bounded plan from live, guarded layout evidence. */
+  readonly rebalance?: () => Promise<void>;
   /** Guarded cleanup for a Root-created pane whose launch is not yet confirmed. */
   readonly rollbackPane?: (paneId: string) => Promise<boolean>;
   /** Deletes a pane only when its confirmed session is gone and it is still routed there. */
@@ -238,6 +240,16 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     return true;
   }
 
+  async function rebalanceOwnedColumn(): Promise<void> {
+    if (disposed || !options.rebalance) return;
+    try {
+      await options.rebalance();
+    } catch {
+      // Layout is optional under B05; a failed read never invalidates attach/close.
+      logger.warn("Child pane layout unavailable");
+    }
+  }
+
   async function closeSpawnedPane(
     sessionId: string,
     childPaneId: string,
@@ -258,6 +270,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         sessionId,
         paneId: childPaneId,
       });
+      await rebalanceOwnedColumn();
       return;
     }
     fail(sessionId, "close_failed");
@@ -305,6 +318,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       // itself is never touched.
       if (await rollbackPane(newPaneId)) {
         registry.releasePaneCapacity(newPaneId);
+        await rebalanceOwnedColumn();
       }
       fail(sessionId, "attach_failed");
       return;
@@ -323,15 +337,19 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     } else {
       logger.info("Child pane attached", { sessionId, paneId: newPaneId });
     }
-    for (const resize of plan.resizeTargets) {
-      if (await herdrClient.resizePane(resize)) {
-        continue;
+    if (options.rebalance) {
+      await rebalanceOwnedColumn();
+    } else {
+      for (const resize of plan.resizeTargets) {
+        if (await herdrClient.resizePane(resize)) {
+          continue;
+        }
+        logger.warn("Child pane layout resize failed", {
+          paneId: resize.paneId,
+          direction: resize.direction,
+          amount: resize.amount,
+        });
       }
-      logger.warn("Child pane layout resize failed", {
-        paneId: resize.paneId,
-        direction: resize.direction,
-        amount: resize.amount,
-      });
     }
 
     if (idleDuringSpawn.delete(sessionId)) {
@@ -427,6 +445,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
             void enqueueSpawn(reopenableSession, "reopen");
           }
         }
+        await rebalanceOwnedColumn();
         return;
       }
       const latest = registry.get(sessionId);
@@ -710,6 +729,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     }
     const session = registry.get(sessionId);
     if (!session) {
+      // A settled execution can arrive before the asynchronous ownership read.
+      // Clear only a previously recorded activity demand, not unknown identity.
+      pendingSpawnRequests.delete(sessionId);
       return;
     }
     if (session.state === "spawning") {

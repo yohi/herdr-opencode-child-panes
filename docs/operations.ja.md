@@ -24,8 +24,9 @@
 
 子ペインは、`HERDR_CHILD_PANES_IDLE_MS` ミリ秒（デフォルト `10000`）アイドル状態が続いた後に閉じられます。
 
-- `idle` を含む `session.status` または `session.idle` イベントでアイドルがトリガーされます。
-- 新しいアクティビティ（`message.updated` または `message.part.updated`）があれば、クローズタイマーはキャンセルされ、ペインはアタッチされたままになります。
+- V2.3.2 の execution.succeeded／failed／interrupted（user、superseded、inactivity）、または従来の idle イベントでアイドルを検知します。shutdown 中断ではクローズを開始しません。Guard による所有権検証は維持します。
+- 対応する Native V2 アクティビティ（`session.execution.started`、`session.step.started`、`session.text.started`、`session.reasoning.started`、`session.tool.called`）は内部の `session.status: busy` に変換されます。`spawning` 中は遅延クローズを解除し、`idle_pending` 中はクローズタイマーをキャンセルしてアタッチを維持します。生の busy ステータスや従来の `message.*` は Native の作業信号ではありません。
+- 猶予期間満了後に Guard でクローズが確認できると `reopenable` となり、対応する V2 アクティビティで同一セッションを再表示できます。アタッチ・クローズの確認後は、B05 で証明できる右側縦スタックに限定して有界な均等化を試みます。未知・他 Owner の Pane や証明できない形状では Resize を省略します。
 - タイマーはメモリ上にあります。OpenCode が再起動すると、保留中のタイマーは失われます。すでにアタッチされているペインは、セッションが削除されるか再びアイドルになるまで開いたままです。
 
 ## 容量制限
@@ -49,7 +50,7 @@
 - `herdr pane run` に渡すコマンドはシェル引用されるため、イベント由来のセッション ID からシェル構文を注入できません。
 - アタッチログには、サーバー URL を origin までに短縮したもののみ表示されます。クレデンシャル、クエリ文字列、フラグメントはログに残りません。
 - `OPENCODE_SERVER_PASSWORD` と `OPENCODE_SERVER_USERNAME` は `opencode attach` 子プロセスへのみ継承されます。プラグインが読み取ったり保存したりすることはありません。
-- プラグインは `HERDR_PANE_ID` 外のペインを調査またはクローズすることはありません。
+- B05 の確認では Root の同一 Tab 全体の Layout を読み取り、Root と所有済み Child の Identity を検証します。読み取りは変更権限を意味せず、Herdr の変更操作は既存 Guard に従います。未知・他 Owner の Pane や証明できない形状では Resize を行わず、Root はクローズしません。操作前後に再検証し、クローズ成功後は対象 Pane の消失を確認します。非原子的 TOCTOU の制約は残ります。
 
 ## 現在の制限
 

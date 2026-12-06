@@ -1,5 +1,5 @@
 /**
- * OpenCode v2.1.4 events are framed as { type, data, ... }.
+ * OpenCode V2 events are framed as { type, data, ... }.
  * Only documented, session-scoped payloads may drive a child pane.
  * No legacy or speculative event envelopes are accepted here.
  *
@@ -65,6 +65,19 @@ export function normalizeV2Event(
   if (event.type === "session.status") {
     if (record(record(event.data)?.status)?.type !== "idle") return undefined;
     return { type: "session.status", properties: { sessionID: id, status: { type: "idle" } } };
+  }
+  // V2.3.2 emits one durable terminal event for a settled busy period.
+  // Shutdown preserves the running job for restart continuity; do not close
+  // on that interruption or on an unrecognized/missing reason.
+  const reason = record(event.data)?.reason;
+  if (
+    event.type === "session.execution.succeeded" ||
+    event.type === "session.execution.failed" ||
+    (event.type === "session.execution.interrupted" &&
+      typeof reason === "string" &&
+      ["user", "superseded", "inactivity"].includes(reason))
+  ) {
+    return { type: "session.idle", properties: { sessionID: id } };
   }
   if (event.type === "session.idle") {
     return { type: "session.idle", properties: { sessionID: id } };

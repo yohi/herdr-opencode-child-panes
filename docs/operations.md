@@ -26,17 +26,16 @@ When `HERDR_CHILD_PANES_DEBUG` is enabled, additional diagnostic logs include se
 
 A child pane is closed after it has been idle for `HERDR_CHILD_PANES_IDLE_MS` milliseconds (default `10000`).
 
-- Idle is triggered by `session.status` containing `idle` or a `session.idle` event.
-- If an idle signal arrives while a session is still `spawning`, deferred idle cleanup is scheduled. Active status cancels this deferred cleanup, while message activity does not; the grace timer starts as soon as attach finishes.
-- Active status (`active`, `working`, `busy`, `running`, or `streaming`) during the grace period cancels the close timer and keeps the existing pane attached.
-- Meaningful activity (`message.updated`, `message.part.updated`, or `message.part.delta`) during `idle_pending` preserves the existing scheduled close. It does not reset the timer or create a new pane.
-- When the grace period expires, the pane is closed and the session becomes `reopenable`. The OpenCode child session itself continues running.
+- Idle is triggered by V2.3.2 execution succeeded/failed/interrupted (user, superseded, inactivity), or legacy idle status/event. Shutdown interruption is ignored as a close signal. Guarded close still requires a valid owned target.
+- If an idle signal arrives while a session is still `spawning`, deferred idle cleanup is scheduled; the grace timer starts after attach unless a supported V2 activity signal cancels it.
+- Supported Native V2 activity (`session.execution.started`, `session.step.started`, `session.text.started`, `session.reasoning.started`, or `session.tool.called`) is normalized to internal `session.status: busy`. During `idle_pending` it cancels the close timer and keeps the existing pane attached. Raw busy status and legacy `message.*` events are not Native work signals.
+- When the grace period expires, a successful guarded close makes the session `reopenable`. The OpenCode child session is not deleted or interrupted. After confirmed attach or close, bounded rebalancing is attempted only for a proven managed right-column layout (B05); unknown or foreign panes and unproven geometry skip resize.
 - The timer lives in memory. If OpenCode restarts, pending timers are lost. Already-attached panes remain open until the session is deleted or becomes idle again.
 
 ## Reopen after idle close
 
 - Idle cleanup closes only the managed pane; the same OpenCode child session can later resume work.
-- Later work on the same session (active status or meaningful activity) creates a new pane and attaches it with `opencode attach <session-id>`.
+- Later supported V2 activity on the same session can create a new guarded pane; the passive Child TUI navigates to the existing session through the public router, subject to capacity and ownership checks.
 - If the work signal arrives while the idle close is still running, the close is allowed to finish first and then the session reopens through the same serialized mutation queue.
 - A later idle signal during the close cancels any pending reopen demand for that close.
 - Once `session.deleted` arrives, the session can never reopen.
@@ -64,7 +63,7 @@ The maximum number of concurrently managed child panes is controlled by `HERDR_C
 - Commands passed to `herdr pane run` are shell-quoted so event-derived session IDs cannot inject shell syntax.
 - Attach logs show server URLs truncated to the origin only. Credentials, query strings, and fragments are not logged.
 - `OPENCODE_SERVER_PASSWORD` and `OPENCODE_SERVER_USERNAME` are inherited only into the `opencode attach` child process; they are not read or stored by the plugin.
-- The plugin never inspects or closes panes outside `HERDR_PANE_ID`.
+- The plugin reads the full layout of the Root's tab for B05 and checks Root and owned Child identities. Reading is not mutation authority: Herdr mutations require the existing guard, unproven or foreign panes deny resize, and the Root is never closed. Identity is revalidated before and after operations (confirmed absence after successful close); the non-atomic TOCTOU limitation remains.
 
 ## Current limitations
 
@@ -82,6 +81,6 @@ The maximum number of concurrently managed child panes is controlled by `HERDR_C
 | Pane opens but stays blank | `opencode` is on the `PATH` in the new pane; the OpenCode server is reachable. |
 | Too many panes | `HERDR_CHILD_PANES_MAX` value and active registered sessions with pane IDs. |
 | Idle panes stay open | `HERDR_CHILD_PANES_IDLE_MS`; whether active status keeps resetting the timer. |
-| A closed idle pane does not reopen | Work signal was active status or meaningful activity; capacity was not full; session was not deleted. |
+| A closed idle pane does not reopen | Supported V2 activity arrived; capacity was available; session was not deleted; ownership and attach evidence remained valid. |
 | Attach logs show no server details | Expected: credentials and query strings are intentionally removed. |
 | Panes closed externally confuse the plugin | Restart OpenCode to rebuild layout state for new children. |

@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import { type ChildEvidence, createTargetGuardedHerdrClient } from "./guarded-herdr-client.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
+import { planManagedColumn, sameResize } from "./managed-column.js";
 import type { MutationResult } from "./mutation-result.js";
 import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 import type { acquireGuard } from "./ownership-guard.js";
@@ -141,8 +142,17 @@ export function createRootRuntime(input: {
     owner,
     client: herdr,
     childEvidence,
-    // No boundary is claimed yet, so every resize is denied (B05 omission).
-    resizeBoundary: async () => undefined,
+    // B05: conservatively include the entire tab in the affected set. The
+    // guard independently rechecks every composite identity before/after.
+    resizeBoundary: async (paneId, request) => {
+      const root = owner.getBinding().pane;
+      if (stopped || !launchByPane.has(paneId)) return;
+      const column = planManagedColumn(await herdr.getLayoutSnapshot(root.paneId), root, [
+        ...launchByPane.keys(),
+      ]);
+      if (!column || (request && !sameResize(column.resize, request))) return;
+      return { complete: true, affected: column.affected };
+    },
   });
 
   function revokeLaunch(paneId: string, launchId: string): void {

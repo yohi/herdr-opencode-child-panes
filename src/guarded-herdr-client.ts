@@ -126,6 +126,7 @@ export function createTargetGuardedHerdrClient(deps: {
   readonly childEvidence: (paneId: string) => Promise<ChildEvidence | undefined>;
   readonly resizeBoundary: (
     paneId: string,
+    request?: Parameters<TypedClient["mutate"]>[0],
   ) => Promise<{ readonly complete: boolean; readonly affected: readonly string[] } | undefined>;
 }) {
   const queue = createAsyncQueue();
@@ -236,8 +237,11 @@ export function createTargetGuardedHerdrClient(deps: {
       target.pane.tab_id === expected.tabId
     );
   }
-  async function boundaryValid(paneId: string): Promise<boolean> {
-    const boundary = await deps.resizeBoundary(paneId);
+  async function boundaryValid(
+    paneId: string,
+    request?: Parameters<TypedClient["mutate"]>[0],
+  ): Promise<boolean> {
+    const boundary = await deps.resizeBoundary(paneId, request);
     if (
       !boundary ||
       boundary.complete !== true ||
@@ -364,7 +368,7 @@ export function createTargetGuardedHerdrClient(deps: {
           if (
             (captured.paneId !== root.paneId && !paneProof) ||
             !(await targetMatches(captured.paneId, paneProof)) ||
-            (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+            (captured.kind === "resize" && !(await boundaryValid(captured.paneId, captured))) ||
             !(await deps.owner.validate(captured.generation))
           )
             return { status: "rejected", reason: "target-mismatch" };
@@ -378,7 +382,7 @@ export function createTargetGuardedHerdrClient(deps: {
               (rollback && !rollbackSplitStillValid(rollback, captured.paneId)) ||
               (proof && !sameChildIdentity(fresh, proof)) ||
               !(await targetMatches(captured.paneId, paneProof)) ||
-              (captured.kind === "resize" && !(await boundaryValid(captured.paneId))) ||
+              (captured.kind === "resize" && !(await boundaryValid(captured.paneId, captured))) ||
               !(await deps.owner.validate(captured.generation)) ||
               stopping ||
               !deps.owner.isAccepting() ||

@@ -2,7 +2,13 @@ import { z } from "zod";
 import type { Logger } from "./logger.js";
 import { type MutationResult, classifyMutation } from "./mutation-result.js";
 import { runCommand } from "./run-command.js";
-import { paneInfoResponseSchema, paneLayoutSchema, splitPaneResponseSchema } from "./schemas.js";
+import {
+  type ManagedLayout,
+  managedLayoutSchema,
+  paneInfoResponseSchema,
+  paneLayoutSchema,
+  splitPaneResponseSchema,
+} from "./schemas.js";
 import type {
   HerdrClient,
   PaneInfo,
@@ -117,6 +123,19 @@ export function createTypedHerdrClient(options: CreateHerdrClientOptions = {}) {
   const runner = options.runner ?? defaultRunner;
   const invoke = (args: readonly string[]) => runner(path, args, timeout);
   return {
+    async getLayoutSnapshot(paneId: string): Promise<ManagedLayout | undefined> {
+      if (!validPaneId(paneId)) return;
+      try {
+        const response = z
+          .object({ result: z.object({ layout: managedLayoutSchema }) })
+          .parse(JSON.parse(await invoke(["pane", "layout", "--pane", paneId])));
+        const layout = response.result.layout;
+        if (!layout.panes.some((pane) => pane.pane_id === paneId)) return;
+        return layout;
+      } catch {
+        return;
+      }
+    },
     async getLayout(
       paneId: string,
     ): Promise<
