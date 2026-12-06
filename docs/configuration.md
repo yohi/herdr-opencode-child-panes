@@ -37,7 +37,7 @@ If a required value is missing, the Root does not initialize. Passive Child setu
 
 - `HERDR_ENV` and `HERDR_PANE_ID` must be provided by Herdr, not by untrusted sources.
 - `HERDR_CHILD_PANES_DEBUG` may emit detailed logs. Do not enable in environments where session IDs or pane contents are sensitive.
-- Candidate A obtains the registered local service credential through the public service API and places it in the passive child TUI's startup environment; it is not sent through Herdr argv, a URL, or a shell command. The latest isolated proof found the dummy values remained visible in Linux `/proc/<pid>/environ` after live-environment scrubbing, and a historical OpenCode log canary match remains unresolved. Candidate A therefore remains technically unverified and disabled; this is not a production-safe credential boundary.
+- Candidate A obtains the registered local service credential through the public service API and places it in the passive child TUI's startup environment; it is not sent through Herdr argv, a URL, or a shell command. The catalog records Candidate A as `VERIFIED` (2026-12-06) with `defaultEnabled: false`, so it starts only under the explicit `HERDR_CHILD_PANES_AUTH_PROFILE` opt-in described in the table above. Same-UID exposure of the Child's exec-time environment through Linux `/proc/<pid>/environ` remains an accepted residual risk (R-01): environment-variable deletion suppresses future child-process inheritance only. The historical OpenCode log canary match is accepted with limitations (R-04). An unverifiable executable target denies the Child launch fail-closed. With formal host acceptance still blocked, this is not a production-safe credential boundary.
 
 ## Example configuration
 
@@ -46,4 +46,4 @@ export HERDR_CHILD_PANES=false
 unset HERDR_CHILD_PANES_AUTH_PROFILE
 ```
 
-This is the safe disabled configuration. Do not set `HERDR_CHILD_PANES_AUTH_PROFILE` until Candidate A technical verification is complete and formal host acceptance has been obtained; host acceptance is an operational prerequisite, not a runtime-checked flag. V2 loader installation through npm / `opencode plugin add` has not been verified.
+This is the safe disabled configuration. Candidate A is catalog-`VERIFIED` but formal host acceptance remains blocked, so do not set `HERDR_CHILD_PANES_AUTH_PROFILE` until host acceptance has been obtained; host acceptance is an operational prerequisite, not a runtime-checked flag. V2 loader installation through npm / `opencode plugin add` has not been verified.
