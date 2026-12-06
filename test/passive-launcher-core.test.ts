@@ -27,6 +27,7 @@ const parentEnv = {
   HERDR_CHILD_PANES_PASSIVE: "1",
   HERDR_CHILD_PANES_TARGET: encodedTarget,
 };
+const verifiedExecutable = "/workspace/verified-opencode";
 
 describe("Candidate A passive child launch planning", () => {
   it("does not discover credentials without independently verified live Root launch evidence", async () => {
@@ -34,6 +35,7 @@ describe("Candidate A passive child launch planning", () => {
     const plan = await buildPassiveChildLaunch({
       encodedTarget,
       environment: parentEnv,
+      resolveExecutable: async () => verifiedExecutable,
       discover,
       inspect: async () => serverInfo,
     });
@@ -47,6 +49,7 @@ describe("Candidate A passive child launch planning", () => {
     const plan = await buildPassiveChildLaunch({
       encodedTarget,
       environment: parentEnv,
+      resolveExecutable: async () => verifiedExecutable,
       launchEvidence: async () => target,
       verifyPane: async () => true,
       consumeLaunch,
@@ -65,6 +68,7 @@ describe("Candidate A passive child launch planning", () => {
     const plan = await buildPassiveChildLaunch({
       encodedTarget,
       environment: parentEnv,
+      resolveExecutable: async () => verifiedExecutable,
       launchEvidence: async () => {
         launchEvidence();
         return valid ? target : undefined;
@@ -94,12 +98,13 @@ describe("Candidate A passive child launch planning", () => {
       launchEvidence: async () => target,
       verifyPane: async () => true,
       consumeLaunch: async () => true,
+      resolveExecutable: async () => verifiedExecutable,
       discover,
       inspect,
     });
 
     expect(plan).toEqual({
-      command: "opencode",
+      command: verifiedExecutable,
       args: [target.child.location.directory, "--server", target.server.canonicalUrl],
       environment: {
         PATH: "/usr/bin",
@@ -128,6 +133,7 @@ describe("Candidate A passive child launch planning", () => {
       launchEvidence: async () => target,
       verifyPane: async () => true,
       consumeLaunch: async () => true,
+      resolveExecutable: async () => verifiedExecutable,
       discover: async () => ({ ...endpoint, url: bare }),
       inspect: async () => ({ ...serverInfo, urls: [bare] }),
     });
@@ -151,6 +157,7 @@ describe("Candidate A passive child launch planning", () => {
       launchEvidence: async () => target,
       verifyPane: async () => true,
       consumeLaunch: async () => true,
+      resolveExecutable: async () => verifiedExecutable,
       discover: async () => found,
       inspect: async () => info,
     });
@@ -162,10 +169,85 @@ describe("Candidate A passive child launch planning", () => {
     const plan = await buildPassiveChildLaunch({
       encodedTarget: undefined,
       environment: parentEnv,
+      resolveExecutable: async () => verifiedExecutable,
       discover,
       inspect: async () => serverInfo,
     });
     expect(plan).toBeUndefined();
     expect(discover).not.toHaveBeenCalled();
+  });
+});
+
+describe("Candidate A child executable selection", () => {
+  const base = {
+    encodedTarget,
+    environment: parentEnv,
+    launchEvidence: async () => target,
+    verifyPane: async () => true,
+    consumeLaunch: async () => true,
+    discover: async () => endpoint,
+    inspect: async () => serverInfo,
+  };
+
+  it("binds the plan to the verified executable instead of a bare command (EXE-01, EXE-08)", async () => {
+    const plan = await buildPassiveChildLaunch({
+      ...base,
+      resolveExecutable: async () => verifiedExecutable,
+    });
+    expect(plan?.command).toBe(verifiedExecutable);
+    expect(plan?.command.startsWith("/")).toBe(true);
+    expect(plan?.command).not.toBe("opencode");
+  });
+
+  it("never resolves the credential-carrying spawn through PATH candidates (EXE-02)", async () => {
+    const plan = await buildPassiveChildLaunch({
+      ...base,
+      environment: { ...parentEnv, PATH: "/stale-v1-first:/usr/bin" },
+      resolveExecutable: async () => verifiedExecutable,
+    });
+    expect(plan?.command).toBe(verifiedExecutable);
+  });
+
+  it("denies the credential-carrying launch when the executable cannot be verified (EXE-03, EXE-04, EXE-05, EXE-06)", async () => {
+    const resolver = vi.fn(async () => undefined);
+    const plan = await buildPassiveChildLaunch({ ...base, resolveExecutable: resolver });
+    expect(plan).toBeUndefined();
+    expect(resolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("denies selection results that are not absolute, control-character-free paths", async () => {
+    for (const selected of [
+      "opencode",
+      "relative/opencode",
+      "/workspace/opencode\x00evil",
+      "/workspace/opencode\n--server evil",
+    ]) {
+      const plan = await buildPassiveChildLaunch({
+        ...base,
+        resolveExecutable: async () => selected,
+      });
+      expect(plan, selected).toBeUndefined();
+    }
+  });
+
+  it("selects the executable only after the authenticated server identity is re-verified", async () => {
+    const order: string[] = [];
+    const plan = await buildPassiveChildLaunch({
+      ...base,
+      discover: async () => {
+        order.push("discover");
+        return endpoint;
+      },
+      inspect: async () => {
+        order.push("inspect");
+        return serverInfo;
+      },
+      resolveExecutable: async () => {
+        order.push("resolveExecutable");
+        return verifiedExecutable;
+      },
+    });
+    expect(plan).toBeDefined();
+    expect(order).toEqual(["discover", "inspect", "resolveExecutable"]);
   });
 });
