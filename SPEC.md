@@ -36,7 +36,7 @@ Herdr ← guarded client ← serialized orchestrator → Root evidence / package
                                          passive Child TUI → existing-session router
 ```
 
-The legacy `setupV2` server entry is retired and cannot mutate Herdr. Public OpenCode client/router APIs are used for read-only identity checks and existing-session navigation. Herdr split/run/resize/close operations pass through the guarded client; resize is denied under the current limited layout contract. Herdr's operation-time identity checks are non-atomic, so the implementation revalidates before/after operations and quarantines unknown outcomes without blind retry.
+The legacy `setupV2` server entry is retired and cannot mutate Herdr. Public OpenCode client/router APIs are used for read-only identity checks and existing-session navigation. Herdr split/run/resize/close operations pass through the guarded client; resize requires a fresh, dedicated right-column layout proof (B05), with the entire tab conservatively treated as affected. Herdr's operation-time identity checks are non-atomic, so the implementation revalidates before/after operations and quarantines unknown outcomes without blind retry.
 
 ## 3. Module responsibilities
 
@@ -114,7 +114,7 @@ A child session managed by the plugin occupies exactly one of the following stat
 The Native TUI adapter validates the public event envelope and maps supported V2 events to the orchestrator's internal event shape:
 
 - **Activity**: `session.execution.started`, `session.step.started`, `session.text.started`, `session.reasoning.started`, or `session.tool.called`, with a valid session ID in the documented payload. Each maps to internal `session.status: busy`.
-- **Idle signals**: `session.status` with `status.type === "idle"`, or `session.idle` event.
+- **Idle signals**: V2.3.2 `session.execution.succeeded`, `session.execution.failed`, and `session.execution.interrupted` with user/superseded/inactivity reason, normalized to idle; legacy `session.status` idle and `session.idle` remain supported. Shutdown interruption is not a normal close signal.
 - **Deletion signal**: `session.deleted`.
 - Raw `session.status` values such as `busy`, undocumented event envelopes, missing IDs, and events from a different directory are ignored; they cannot trigger a pane.
 
@@ -171,12 +171,12 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - The first tracked child stays in `waiting_activity` until the first real activity event.
 - On first activity, the caller pane (`HERDR_PANE_ID`) is split to the right with `--no-focus` at a `2/3` ratio, producing a main:right-column layout of 2:1. Main focus is preserved.
 - The new pane runs the packaged launcher with a non-secret handoff; the passive Child TUI uses `--server` without `--session`, validates the existing target, and navigates through the public router.
-- Subsequent children split the bottom pane of the right column downward at `1/2`. The current guarded adapter denies resize because a safe boundary contract is not established; existing boundaries are not rebalanced and equal-height children are not guaranteed. This limited layout does not satisfy full AC-02 resize/rebalance acceptance.
+- Subsequent children split the bottom pane of the right column downward at `1/2`. The Native adapter re-reads the actual tab geometry after attach and confirmed close, including rollback. It corrects the right-deep vertical split ratios toward equal shares, top-down, with a bounded number of guarded operations. Every leaf must be the Root or a continuously verified owned child; unknown, foreign, zoomed, too-small or incompatible geometry skips resize. Equal terminal-cell heights are approximate; live AC-02 acceptance remains separate.
 - `HERDR_CHILD_PANES_DIRECTION` is parsed for compatibility but does not affect this fixed layout.
 
 ### Idle
 
-- `session.status` containing `idle` or a `session.idle` event transitions an `attached` session to `idle_pending` and starts the close timer (`HERDR_CHILD_PANES_IDLE_MS`).
+- A normalized execution-terminal or legacy idle signal transitions an `attached` session to `idle_pending` and starts the close timer (`HERDR_CHILD_PANES_IDLE_MS`).
 - If an idle signal arrives while a session is still `spawning`, deferred idle cleanup is recorded (`idleDuringSpawn`). A supported V2 activity event normalizes to active status and cancels this deferred cleanup; upon attach completion, the session enters `attached`.
 - Active status during `idle_pending` cancels the timer and returns the session to `attached`. The same pane remains attached; a second pane is not created.
 - A supported V2 activity event during `idle_pending` normalizes to active status, cancels the close timer, and keeps the current pane attached.
@@ -187,7 +187,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - While the session is `reopenable`, a work signal enqueues a new guarded split and passive navigation to the same existing `sessionId`; the launcher never falls back to creating a missing session.
 - If work arrives while an idle close is currently in flight (`closing` with `closeReason = idle`), `reopenRequested` demand is set to `true`. A later idle signal during the close resets `reopenRequested` back to `false` (last-signal-wins).
 - When the old pane close completes inside `AsyncQueue`, the close task clears `paneId`, transitions to `reopenable`, and (when `reopenRequested` was latched and capacity allows) synchronously claims `spawning` and enqueues the successor guarded split and passive navigation onto `AsyncQueue` without awaiting it (`void enqueueSpawn`). This non-awaiting handoff prevents FIFO promise-tail self-deadlock while ensuring Herdr mutations remain strictly serialized.
-- A reopened session follows the same fixed right-column split policy and is treated as a newly added visible child. The old pane ID is removed from the capacity ledger after confirmed close; former pane position is not restored, and the current resize-denied adapter does not rebalance remaining boundaries.
+- A reopened session follows the same fixed right-column split policy and is treated as a newly added visible child. The old pane ID is removed from the capacity ledger after confirmed close; former pane position is not restored, and a fresh guarded rebalance is attempted after confirmed close and attach.
 - The number of reopen cycles for a child session is unbounded until `session.deleted` or unrecoverable failure; every launch still validates and navigates to the same existing session.
 
 ### Deletion
@@ -236,7 +236,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - Node.js `20.8.0` or later is required at runtime and in CI.
 - The V2 evaluation target is OpenCode `2.3.2`, `@opencode/plugin` and `@opencode/client` `2.3.2`, and Herdr `0.9.4` / protocol `22` on Linux, same host and same OS user. No broad OpenCode `2.1.4+` or later-version compatibility is claimed.
 - V1 maintenance remains on the separate `support/v1.x` branch; this V2 package does not replace or redefine that support policy.
-- The Native TUI event normalizer accepts `session.created`, `session.deleted`, idle `session.status`, `session.idle`, `session.execution.started`, `session.step.started`, `session.text.started`, `session.reasoning.started`, and `session.tool.called` only when required payload identity is present and the event is in the Root directory.
+- The Native TUI event normalizer accepts `session.created`, `session.deleted`, idle `session.status`, `session.idle`, supported `session.execution.succeeded/failed/interrupted` terminal events, `session.execution.started`, `session.step.started`, `session.text.started`, `session.reasoning.started`, and `session.tool.called` only when required payload identity is present and the event is in the Root directory.
 - The package uses the public Native TUI plugin definition and public client/router interfaces. Registry installation through `opencode plugin add` has not been verified; P01 loader evidence is scoped to a local-directory plugin on OpenCode `2.3.2`.
 - No separate OMO compatibility claim is made; host-level background-agent, shell, and compaction scenarios remain in the AC-10 acceptance matrix.
 
@@ -247,7 +247,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 - Every tracked child session is in exactly one state at a time.
 - A pane is created only after a supported V2 activity event for a tracked child session; raw busy status alone never creates a pane.
 - The caller pane always keeps focus during child-pane creation.
-- Only guarded right/down split directions are used; resize is denied under the current limited layout contract.
+- Only guarded right/down split directions are used; resize is restricted to proven managed right-column geometry (B05).
 - The caller pane is never closed by the plugin.
 - Invalid configuration values fall back to documented defaults without throwing.
 - Capacity is never exceeded because one shared ledger accounts for reservations, created panes, isolated panes, and unconfirmed close outcomes while creation and close operations are serialized.

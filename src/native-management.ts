@@ -7,6 +7,7 @@ import { createChildSessionRegistry } from "./child-session-registry.js";
 import { type ChildSessionRegistry, isTerminalChildParent } from "./child-session.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
 import type { Logger } from "./logger.js";
+import { planManagedColumn, sameResize } from "./managed-column.js";
 import type { MutationResult } from "./mutation-result.js";
 import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 import type { ChildOwnershipResolver } from "./ownership-resolver.js";
@@ -14,7 +15,7 @@ import { createPaneOrchestrator } from "./pane-orchestrator.js";
 import { buildPassiveTargetCommand } from "./passive-target.js";
 import type { RootRuntime } from "./root-runtime.js";
 import { canonicalServerUrl } from "./server-url.js";
-import type { HerdrChildPanesConfig, HerdrClient } from "./types.js";
+import type { HerdrChildPanesConfig, HerdrClient, ResizePaneInput } from "./types.js";
 import { type V2Event, normalizeV2Event } from "./v2-events.js";
 
 type Context = Plugin.Context;
@@ -165,7 +166,7 @@ export function createGuardedAdapters(input: {
       return result.value.pane.pane_id;
     },
     async resizePane(request) {
-      // No layout boundary is claimed (B05), so the guard rejects every resize.
+      // Only a freshly proven dedicated column and matching plan pass the guard.
       const result = await runtime.guarded.execute({
         kind: "resize",
         paneId: request.paneId,
@@ -345,8 +346,24 @@ export function createGuardedAdapters(input: {
     },
   };
 
+  async function rebalance(): Promise<void> {
+    const root = runtime.owner.getBinding().pane;
+    const ids = [...attachedSplits.keys()];
+    let previous: ResizePaneInput | undefined;
+    // One top-down correction per split at most. Reread geometry after each
+    // operation; no retry after rejection, unknown or a non-progressing plan.
+    for (let i = 0; i < ids.length - 1 && !input.isStopped(); i++) {
+      const column = planManagedColumn(await herdr.getLayoutSnapshot(root.paneId), root, ids);
+      const request = column?.resize;
+      if (!request || sameResize(previous, request) || input.isStopped()) return;
+      if (!(await herdrClient.resizePane(request))) return;
+      previous = request;
+    }
+  }
+
   return {
     herdrClient,
+    rebalance,
     attachLauncher,
     rollbackPane,
     closeDeletedPane,
@@ -423,6 +440,7 @@ export function createNativeManagement(
       logger: silentLogger,
       rollbackPane: adapters.rollbackPane,
       closeDeletedPane: adapters.closeDeletedPane,
+      rebalance: adapters.rebalance,
     });
 
     const unsubscribe = options.ctx.data.listen(({ details }) => {

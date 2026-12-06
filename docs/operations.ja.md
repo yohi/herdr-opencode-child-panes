@@ -24,7 +24,7 @@
 
 子ペインは、`HERDR_CHILD_PANES_IDLE_MS` ミリ秒（デフォルト `10000`）アイドル状態が続いた後に閉じられます。
 
-- `idle` を含む `session.status` または `session.idle` イベントでアイドルがトリガーされます。
+- V2.3.2 の execution.succeeded／failed／interrupted（user、superseded、inactivity）、または従来の idle イベントでアイドルを検知します。shutdown 中断ではクローズを開始しません。Guard による所有権検証は維持します。
 - 新しいアクティビティ（`message.updated` または `message.part.updated`）があれば、クローズタイマーはキャンセルされ、ペインはアタッチされたままになります。
 - タイマーはメモリ上にあります。OpenCode が再起動すると、保留中のタイマーは失われます。すでにアタッチされているペインは、セッションが削除されるか再びアイドルになるまで開いたままです。
 

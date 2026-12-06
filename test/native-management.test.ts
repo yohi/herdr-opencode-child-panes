@@ -316,7 +316,7 @@ async function world(
   const created = (id: string, parentID: string) =>
     emit("session.created", { sessionID: id, parentID, location: { directory: "/work" } });
   const active = (id: string) => emit("session.execution.started", { sessionID: id });
-  const idle = (id: string) => emit("session.status", { sessionID: id, status: { type: "idle" } });
+  const idle = (id: string) => emit("session.execution.succeeded", { sessionID: id });
   const mutations = (op: string) => calls.filter((call) => call.op === op);
   const blockNextPaneRead = () => {
     let notifyStarted!: () => void;
@@ -446,8 +446,13 @@ describe("Native TUI child pane management (product entry)", () => {
     });
     expect(root.navigate).not.toHaveBeenCalled();
 
-    // Idle close happens only after the Root-confirmed attach, through the guard.
-    await settle(100); // let the attach be confirmed and evidence become current
+    // Shutdown is restart-continuable, not a normal terminal close.
+    await settle(100);
+    w.emit("session.execution.interrupted", { sessionID: "child", reason: "shutdown" });
+    await settle(250);
+    expect(w.mutations("pane close")).toHaveLength(0);
+
+    // Real V2.3.2 succeeded event, after the Root-confirmed attach.
     w.idle("child");
     await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), { timeout: 3_000 });
     expect(w.mutations("pane close")[0].args).toContain("child-pane-1");

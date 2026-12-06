@@ -57,6 +57,19 @@ export const paneLayoutSchema = z.object({
   }),
 });
 
+// The legacy layout reader does not require tab metadata. A resize proof must.
+export const managedLayoutSchema = paneLayoutSchema.shape.result.shape.layout.extend({
+  workspace_id: z.string().min(1),
+  tab_id: z.string().min(1),
+  zoomed: z.boolean(),
+  area: paneLayoutAreaSchema.extend({
+    x: z.number().int().nonnegative(),
+    y: z.number().int().nonnegative(),
+  }),
+});
+
+export type ManagedLayout = z.infer<typeof managedLayoutSchema>;
+
 export const splitPaneResponseSchema = z.object({
   result: z.object({
     pane: paneInfoSchema,

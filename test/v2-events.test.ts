@@ -3,7 +3,7 @@ import { normalizeV2Event } from "../src/v2-events.js";
 
 const directory = "/project";
 
-describe("OpenCode V2.1.4 event normalization", () => {
+describe("OpenCode V2 event normalization", () => {
   it("registers only explicitly parented, same-location children", () => {
     expect(
       normalizeV2Event(
@@ -57,6 +57,32 @@ describe("OpenCode V2.1.4 event normalization", () => {
       }),
     ).toBeUndefined();
   });
+
+  it.each([
+    ["session.execution.succeeded", {}],
+    ["session.execution.failed", { error: { type: "unknown" } }],
+    ["session.execution.interrupted", { reason: "user" }],
+    ["session.execution.interrupted", { reason: "superseded" }],
+    ["session.execution.interrupted", { reason: "inactivity" }],
+  ] as const)("maps settled V2.3.2 execution %s to idle", (type, data) => {
+    expect(normalizeV2Event({ type, data: { ...data, sessionID: "ses_child" } })).toEqual({
+      type: "session.idle",
+      properties: { sessionID: "ses_child" },
+    });
+    expect(normalizeV2Event({ type, data })).toBeUndefined();
+  });
+
+  it.each(["shutdown", "unknown", undefined, null, ["user"]])(
+    "does not close on an unconfirmed or restart-continuable interruption: %s",
+    (reason) => {
+      expect(
+        normalizeV2Event({
+          type: "session.execution.interrupted",
+          data: { sessionID: "ses_child", reason },
+        }),
+      ).toBeUndefined();
+    },
+  );
 
   it("recognizes both idle forms and terminal deletion without guessing", () => {
     expect(
