@@ -1,277 +1,184 @@
-# Keep the guarded workflow on a distinct path from historical release.yml refs.
+# Shared release policy; keep this path distinct from historical release.yml.
 name: Release
-
 on:
   push:
-    branches:
-      - master
-  release:
-    types: [published]
+    branches: [master]
   workflow_dispatch:
-    inputs:
-      operation:
-        description: Explicit release operation
-        required: true
-        type: choice
-        options:
-          - create-release
-          - publish-retry
-      tag_name:
-        description: Exact package tag, for example v2.1.0
-        required: true
-        type: string
-      target_commit:
-        description: Exact 40-character commit for that tag
-        required: true
-        type: string
-
-permissions: {}
-
+permissions:
+  contents: read
+concurrency:
+  group: herdr-release-${{ github.repository }}
+  cancel-in-progress: false
 jobs:
-  release-please:
-    if: ${{ github.event_name == 'push' }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 15
+  build:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      asset_file: ${{ steps.pack.outputs.asset_file }}
+      recover_v210: ${{ steps.transition.outputs.recover_v210 }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Identify pending pre-migration v2.1.0 release
+        id: transition
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+          version="$(node -p 'require("./package.json").version')"
+          manifest="$(node -p 'require("./.release-please-manifest.json")["."]')"
+          [[ "$version" == "$manifest" ]]
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/54")"
+          jq -e '.merged == true and .base.ref == "master" and .merge_commit_sha == "ec5b39c664ec0fb520bbc469f9ec52365af8dc7a"' <<<"$pr" >/dev/null
+          if jq -e '.labels | any(.name == "autorelease: pending")' <<<"$pr" >/dev/null; then
+            [[ "$version" == "2.1.0" ]]
+            git merge-base --is-ancestor b940671c9d96d9dd64f083e4d61156d90de04034 "$GITHUB_SHA"
+            if git show-ref --verify --quiet refs/tags/v2.1.0; then
+              echo 'v2.1.0 tag exists with PR #54 still pending; verify publication before reconciling labels.' >&2
+              exit 1
+            fi
+            echo "recover_v210=true" >> "$GITHUB_OUTPUT"
+          else
+            # Never silently discard the pending release or invent a baseline.
+            git show-ref --verify --quiet refs/tags/v2.1.0
+            jq -e '.labels | any(.name == "autorelease: tagged")' <<<"$pr" >/dev/null
+            gh release view v2.1.0 --json isDraft --jq '.isDraft' | grep -qx false
+            echo "recover_v210=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run lint
+        run: npm run lint
+      - name: Run typecheck
+        run: npm run typecheck
+      - name: Build plugin
+        run: npm run build
+      - name: Run tests
+        run: npm run test
+      - name: Pack exact tested release artifact
+        id: pack
+        env:
+          RECOVER_V210: ${{ steps.transition.outputs.recover_v210 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-package"
+          npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/release-package" > "$RUNNER_TEMP/pack.json"
+          file="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/pack.json", "utf8"))[0].filename')"
+          [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.tgz$ ]]
+          package="$RUNNER_TEMP/release-package/$file"
+          test -s "$package"
+          test ! -L "$package"
+          tar -tzf "$package" > "$RUNNER_TEMP/package-files.txt"
+          for entry in dist/index.js dist/tui.js dist/passive-launcher.js; do
+            grep -Fx "package/$entry" "$RUNNER_TEMP/package-files.txt"
+          done
+          if [[ "$RECOVER_V210" == true ]]; then
+            # PR #63 approves these exact bytes only; normal future releases use shared policy.
+            RELEASE_PACKAGE_FILE="$package" \
+              RELEASE_ACCEPTED_PACKAGE_SHA256=559cb2e6763aac02346f27a51f663a9aaa7df67ae64ab0dd60accdd5244bd9a7 \
+              node scripts/release-approval.mjs --verify-artifact
+          fi
+          echo "asset_file=$file" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release-package/${{ steps.pack.outputs.asset_file }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/master' &&
+      ((github.event_name == 'push' && needs.build.result == 'success' && needs.build.outputs.recover_v210 == 'false') ||
+      (github.event_name == 'workflow_dispatch' && needs.build.result == 'skipped')) }}
     permissions:
       contents: write
       pull-requests: write
-    outputs:
-      prs_created: ${{ steps.release.outputs.prs_created }}
-      pr: ${{ steps.release.outputs.pr }}
-    steps:
-      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
-        id: release
-        with:
-          release-type: node
-          target-branch: master
-          skip-github-release: true
+      issues: read
+    uses: yohi/.github/.github/workflows/common-release-please.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      label_driven: true
 
-  # release-please が package.json を再シリアライズすると biome のフォーマットと競合する
-  # ため、リリース PR ブランチ上で整形済みの状態に保つ。
-  format-release-pr:
-    needs: release-please
-    if: >-
-      ${{ github.event_name == 'push' && needs.release-please.outputs.prs_created == 'true' }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 15
+  # One-time bridge: Release Please would otherwise tag the old #54 merge,
+  # which predates the CI fix and the manifest. Never move an existing tag.
+  recover-v210:
+    needs: build
+    if: ${{ github.event_name == 'push' && needs.build.result == 'success' && needs.build.outputs.recover_v210 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: read
+      issues: read
+    outputs:
+      tag_name: ${{ steps.recover.outputs.tag_name }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          ref: ${{ fromJSON(needs.release-please.outputs.pr).headBranchName }}
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "20"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Normalize release metadata
-        run: npx --no-install biome format --write package.json
-
-      - name: Commit formatting fix
+      - name: Recover approved v2.1.0 on the tested master commit
+        id: recover
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          if git diff --quiet; then
-            echo "package.json is already formatted; nothing to commit"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json
-          git commit -m "chore(release): format package.json"
-          git push
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/master ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" == "$GITHUB_SHA" ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/54" |
+            jq -e '.merged == true and .merge_commit_sha == "ec5b39c664ec0fb520bbc469f9ec52365af8dc7a" and (.labels | any(.name == "autorelease: pending"))' >/dev/null
+          gh release create v2.1.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
+          echo 'tag_name=v2.1.0' >> "$GITHUB_OUTPUT"
 
-  approval:
+  publish:
+    needs: [build, release, recover-v210]
     if: >-
-      ${{ github.actor == github.repository_owner &&
-      ((github.event_name == 'release' && github.event.action == 'published' &&
-      github.event.release.prerelease == false) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
-      (inputs.operation == 'create-release' || inputs.operation == 'publish-retry'))) }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 15
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      ((needs.release.result == 'success' && needs.release.outputs.release_created == 'true') ||
+      (needs.recover-v210.result == 'success' && needs.recover-v210.outputs.tag_name == 'v2.1.0')) }}
     permissions:
       contents: read
-    outputs:
-      tag_name: ${{ steps.approval.outputs.tag_name }}
-      commit_sha: ${{ steps.approval.outputs.commit_sha }}
-      operation: ${{ steps.approval.outputs.operation }}
-      package_sha256: ${{ steps.approval.outputs.package_sha256 }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          ref: >-
-            ${{ github.event_name == 'release' && github.event.release.tag_name ||
-            inputs.target_commit }}
-          fetch-depth: 0
-          persist-credentials: false
+      packages: write
+    uses: yohi/.github/.github/workflows/common-publish-npm.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      tag: ${{ needs.recover-v210.outputs.tag_name || needs.release.outputs.tag_name }}
+      artifact_name: release-package
+      asset_file: ${{ needs.build.outputs.asset_file }}
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "20"
-
-      - name: Validate exact owner-approved version, tag, and commit
-        id: approval
-        env:
-          GITHUB_EVENT_ACTION: ${{ github.event.action }}
-          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag_name }}
-          RELEASE_COMMIT_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.target_commit || '' }}
-          RELEASE_OPERATION: ${{ github.event_name == 'release' && 'publish-retry' || inputs.operation }}
-          RELEASE_IS_PRERELEASE: ${{ github.event_name == 'release' && github.event.release.prerelease || false }}
-        run: |
-          set -euo pipefail
-          actual_commit="$(git rev-parse HEAD)"
-          if [[ -n "$RELEASE_COMMIT_INPUT" && "$RELEASE_COMMIT_INPUT" != "$actual_commit" ]]; then
-            echo "Release approval denied: selected commit does not match the checked-out ref." >&2
-            exit 1
-          fi
-          export RELEASE_COMMIT="$actual_commit"
-          approval_output="$(node scripts/release-approval.mjs)"
-          printf '%s\n' "$approval_output"
-          mapfile -t approved_hashes < <(
-            printf '%s\n' "$approval_output" | awk -F= '$1 == "accepted_package_sha256" { print $2 }'
-          )
-          if [[ ${#approved_hashes[@]} -ne 1 || ! "${approved_hashes[0]}" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Release approval denied: accepted package hash output is missing or invalid." >&2
-            exit 1
-          fi
-          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
-          if ! git merge-base --is-ancestor "$actual_commit" origin/master; then
-            echo "Release approval denied: target commit is not on master." >&2
-            exit 1
-          fi
-          {
-            echo "tag_name=$RELEASE_TAG"
-            echo "commit_sha=$actual_commit"
-            echo "operation=$RELEASE_OPERATION"
-            echo "package_sha256=${approved_hashes[0]}"
-          } >> "$GITHUB_OUTPUT"
-
-  release-control:
-    needs: approval
-    if: ${{ needs.approval.result == 'success' }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 20
+  assets:
+    needs: [build, release, recover-v210, publish]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.publish.result == 'success' }}
     permissions:
       contents: write
-      packages: write
+    uses: yohi/.github/.github/workflows/common-release-assets.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      tag: ${{ needs.recover-v210.outputs.tag_name || needs.release.outputs.tag_name }}
+      artifact_name: release-package
+      asset_file: ${{ needs.build.outputs.asset_file }}
+
+  finish-recovery:
+    needs: [recover-v210, publish, assets]
+    if: ${{ !cancelled() && needs.recover-v210.result == 'success' && needs.publish.result == 'success' && needs.assets.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          ref: ${{ needs.approval.outputs.commit_sha }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "20"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Run lint
-        run: npm run lint
-
-      - name: Run typecheck
-        run: npm run typecheck
-
-      - name: Build plugin
-        run: npm run build
-
-      - name: Run tests
-        run: npm run test
-
-      - name: Pack and verify the accepted artifact
-        id: pack
+      - name: Reconcile old Release Please PR after successful publication
         env:
-          ACCEPTED_PACKAGE_SHA256: ${{ needs.approval.outputs.package_sha256 }}
-        run: |
-          set -euo pipefail
-          package_file="$(npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP" | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].filename')"
-          package_path="$RUNNER_TEMP/$package_file"
-          test -f "$package_path"
-          RELEASE_PACKAGE_FILE="$package_path" \
-            RELEASE_ACCEPTED_PACKAGE_SHA256="$ACCEPTED_PACKAGE_SHA256" \
-            node scripts/release-approval.mjs --verify-artifact
-          echo "package_file=$package_path" >> "$GITHUB_OUTPUT"
-
-      - name: Verify whether the release already exists
-        env:
-          RELEASE_OPERATION: ${{ needs.approval.outputs.operation }}
-          RELEASE_TAG: ${{ needs.approval.outputs.tag_name }}
-          RELEASE_COMMIT: ${{ needs.approval.outputs.commit_sha }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ "$(git rev-parse HEAD)" != "$RELEASE_COMMIT" ]]; then
-            echo "Release denied: checked-out commit changed after approval." >&2
-            exit 1
-          fi
-          if [[ "$RELEASE_OPERATION" == "create-release" ]]; then
-            set +e
-            git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1
-            tag_status=$?
-            set -e
-            if [[ "$tag_status" -eq 0 ]]; then
-              echo "Release denied: tag already exists; use publish-retry only for an approved published release." >&2
-              exit 1
-            fi
-            if [[ "$tag_status" -ne 2 ]]; then
-              echo "Release denied: could not verify that the tag is absent." >&2
-              exit 1
-            fi
-          elif [[ "$RELEASE_OPERATION" == "publish-retry" ]]; then
-            release_json="$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease)"
-            jq -e '.isDraft == false and .isPrerelease == false' <<< "$release_json" >/dev/null
-            tag_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
-            if [[ "$tag_commit" != "$RELEASE_COMMIT" ]]; then
-              echo "Release denied: release tag does not resolve to the approved commit." >&2
-              exit 1
-            fi
-          else
-            echo "Release denied: unknown operation." >&2
-            exit 1
-          fi
-
-      - name: Create approved GitHub release
-        if: ${{ needs.approval.outputs.operation == 'create-release' }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.approval.outputs.tag_name }}
-          RELEASE_COMMIT: ${{ needs.approval.outputs.commit_sha }}
-        run: gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" --generate-notes
-
-      - name: Configure GitHub Packages
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "20"
-          registry-url: "https://npm.pkg.github.com"
-          scope: "@${{ github.repository_owner }}"
-
-      - name: Publish to GitHub Packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGE_FILE: ${{ steps.pack.outputs.package_file }}
-        run: |
-          set -euo pipefail
-          PACKAGE_SPEC=$(node -p 'const packageJson = require("./package.json"); packageJson.name + "@" + packageJson.version')
-          EXPECTED_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$PACKAGE_FILE" | openssl base64 -A)"
-          if EXISTING_INTEGRITY=$(npm view "$PACKAGE_SPEC" dist.integrity --registry="https://npm.pkg.github.com" 2>/dev/null); then
-            if [[ "$EXISTING_INTEGRITY" != "$EXPECTED_INTEGRITY" ]]; then
-              echo "$PACKAGE_SPEC is published with a different artifact; refusing release asset replacement." >&2
-              exit 1
-            fi
-            echo "$PACKAGE_SPEC already matches the accepted package artifact; skipping npm publish"
-          else
-            npm publish "$PACKAGE_FILE" --ignore-scripts --registry="https://npm.pkg.github.com"
-          fi
-
-      - name: Upload release asset
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.approval.outputs.tag_name }}
-          PACKAGE_FILE: ${{ steps.pack.outputs.package_file }}
-        run: gh release upload --clobber "$RELEASE_TAG" "$PACKAGE_FILE"
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr edit 54 --repo "$GITHUB_REPOSITORY" --add-label 'autorelease: tagged' --remove-label 'autorelease: pending'
