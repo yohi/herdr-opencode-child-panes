@@ -85,7 +85,9 @@ describe("release control contract", () => {
     for (const name of ["common-release-please", "common-publish-npm", "common-release-assets"]) {
       expect(releaseWorkflow).toContain(`yohi/.github/.github/workflows/${name}.yml@${pin}`);
     }
-    expect(guard).toContain(`yohi/.github/.github/workflows/common-release-version-guard.yml@${pin}`);
+    expect(guard).toContain(
+      `yohi/.github/.github/workflows/common-release-version-guard.yml@${pin}`,
+    );
     expect(releaseWorkflow).toContain("label_driven: true");
     expect(guard).toContain("label_driven: true");
     expect(releaseWorkflow).toContain("workflow_dispatch:");
@@ -112,7 +114,7 @@ describe("release control contract", () => {
     expect(releaseWorkflow).not.toContain("gh release upload --clobber");
   });
 
-  it("keeps the v2.1.0 recovery bounded to the accepted artifact and closes the pending PR only after publication", () => {
+  it("reconciles v2.1.0 only after publishing the accepted artifact", () => {
     expect(releaseWorkflow).toContain('[[ "$version" == "2.1.0" ]]');
     expect(releaseWorkflow).toContain("refs/tags/v2.1.0");
     expect(releaseWorkflow).toContain("node scripts/release-approval.mjs --verify-artifact");
@@ -121,7 +123,8 @@ describe("release control contract", () => {
     );
     expect(releaseWorkflow).toContain("needs: [recover-v210, publish, assets]");
     expect(releaseWorkflow).toContain("needs.assets.result == 'success'");
-    expect(releaseWorkflow).toContain("--remove-label 'autorelease: pending'");
+    expect(releaseWorkflow).toContain("labels/autorelease%3A%20pending");
+    expect(releaseWorkflow).toContain("length <= 1 and all(.[]; . == $sha)");
   });
 
   it("requires the packed artifact to match the accepted SHA-256", () => {
