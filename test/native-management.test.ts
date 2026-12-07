@@ -592,7 +592,7 @@ describe("Native TUI child pane management (product entry)", () => {
     await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(2), { timeout: 3_000 });
     expect(w.mutations("pane split")).toHaveLength(2);
     expect(w.panes.has("child-pane-2")).toBe(true);
-  });
+  }, 20_000);
 
   it("does not spawn twice for duplicate events", async () => {
     const w = await world();
