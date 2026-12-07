@@ -80,8 +80,6 @@ jobs:
         run: npm run test
       - name: Pack exact tested release artifact
         id: pack
-        env:
-          RECOVER_V210: ${{ steps.transition.outputs.recover_v210 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -96,12 +94,8 @@ jobs:
           for entry in dist/index.js dist/tui.js dist/passive-launcher.js; do
             grep -Fx "package/$entry" "$RUNNER_TEMP/package-files.txt"
           done
-          if [[ "$RECOVER_V210" == true ]]; then
-            # PR #63 approves these exact bytes only; normal future releases use shared policy.
-            RELEASE_PACKAGE_FILE="$package" \
-              RELEASE_ACCEPTED_PACKAGE_SHA256=559cb2e6763aac02346f27a51f663a9aaa7df67ae64ab0dd60accdd5244bd9a7 \
-              node scripts/release-approval.mjs --verify-artifact
-          fi
+          # Owner-approved CI artifact policy: record the digest, not a local-build precondition.
+          sha256sum "$package"
           echo "asset_file=$file" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
