@@ -114,13 +114,12 @@ describe("release control contract", () => {
     expect(releaseWorkflow).not.toContain("gh release upload --clobber");
   });
 
-  it("reconciles v2.1.0 only after publishing the accepted artifact", () => {
+  it("reconciles v2.1.0 only after publishing the tested CI artifact", () => {
     expect(releaseWorkflow).toContain('[[ "$version" == "2.1.0" ]]');
     expect(releaseWorkflow).toContain("refs/tags/v2.1.0");
-    expect(releaseWorkflow).toContain("node scripts/release-approval.mjs --verify-artifact");
-    expect(releaseWorkflow).toContain(
-      "559cb2e6763aac02346f27a51f663a9aaa7df67ae64ab0dd60accdd5244bd9a7",
-    );
+    expect(releaseWorkflow).not.toContain("RELEASE_ACCEPTED_PACKAGE_SHA256");
+    expect(releaseWorkflow).not.toContain("node scripts/release-approval.mjs --verify-artifact");
+    expect(releaseWorkflow).toContain('sha256sum "$package"');
     expect(releaseWorkflow).toContain("needs: [recover-v210, publish, assets]");
     expect(releaseWorkflow).toContain("needs.assets.result == 'success'");
     expect(releaseWorkflow).toContain("labels/autorelease%3A%20pending");
