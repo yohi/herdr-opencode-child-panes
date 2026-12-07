@@ -79,31 +79,52 @@ describe("release control contract", () => {
     expect(existsSync(".github/workflows/release.yml")).toBe(false);
   });
 
-  it("verifies and reuses one accepted tarball before any release or publish side effect", () => {
-    const artifactVerificationIndex = releaseWorkflow.indexOf(
-      "node scripts/release-approval.mjs --verify-artifact",
+  it("uses the pinned shared release, publish, assets and version guard workflows", () => {
+    const guard = readFileSync(".github/workflows/release-version-guard.yml", "utf8");
+    const pin = "926a5360f38a9daf9bcb59cfb60c5cf2a178428d";
+    for (const name of ["common-release-please", "common-publish-npm", "common-release-assets"]) {
+      expect(releaseWorkflow).toContain(`yohi/.github/.github/workflows/${name}.yml@${pin}`);
+    }
+    expect(guard).toContain(
+      `yohi/.github/.github/workflows/common-release-version-guard.yml@${pin}`,
     );
-    const buildIndex = releaseWorkflow.indexOf("name: Build plugin");
-    const testIndex = releaseWorkflow.indexOf("name: Run tests");
-    const releaseCreationIndex = releaseWorkflow.indexOf("run: gh release create");
-    expect(artifactVerificationIndex).toBeGreaterThanOrEqual(0);
-    expect(artifactVerificationIndex).toBeLessThan(releaseCreationIndex);
-    expect(buildIndex).toBeLessThan(testIndex);
-    expect(releaseWorkflow).toContain('npm publish "$PACKAGE_FILE"');
-    expect(releaseWorkflow).toContain('gh release upload --clobber "$RELEASE_TAG" "$PACKAGE_FILE"');
-    expect(releaseWorkflow).toContain("skip-github-release: true");
-    const approvalJob = releaseWorkflow.slice(
-      releaseWorkflow.indexOf("\n  approval:"),
-      releaseWorkflow.indexOf("\n  release-control:"),
+    expect(releaseWorkflow).toContain("label_driven: true");
+    expect(guard).toContain("label_driven: true");
+    expect(releaseWorkflow).toContain("workflow_dispatch:");
+    expect(releaseWorkflow).not.toContain("pull_request_target:");
+    expect(releaseWorkflow).not.toContain("skip-github-release: true");
+    const manifest = JSON.parse(readFileSync(".release-please-manifest.json", "utf8"));
+    expect(manifest["."]).toBe(packageVersion);
+  });
+
+  it("builds and tests before releasing and reuses one tarball for publication", () => {
+    const build = releaseWorkflow.slice(
+      releaseWorkflow.indexOf("  build:"),
+      releaseWorkflow.indexOf("  release:"),
     );
-    expect(approvalJob).toContain('node-version: "20"');
-    const validatorStart = approvalJob.indexOf("        id: approval");
-    const validatorEnd = approvalJob.indexOf("        run: |", validatorStart);
-    expect(validatorStart).toBeGreaterThanOrEqual(0);
-    expect(validatorEnd).toBeGreaterThan(validatorStart);
-    expect(approvalJob.slice(validatorStart, validatorEnd)).toContain(
-      "GITHUB_EVENT_ACTION: ${{ github.event.action }}",
+    expect(build.indexOf("name: Build plugin")).toBeLessThan(build.indexOf("name: Run tests"));
+    expect(build.indexOf("name: Run tests")).toBeLessThan(
+      build.indexOf("name: Pack exact tested release artifact"),
     );
+    expect(build).toContain("npm pack --ignore-scripts");
+    expect(releaseWorkflow).toContain("needs: build");
+    expect(releaseWorkflow).toContain("needs.build.result == 'success'");
+    expect(releaseWorkflow).toContain("needs.publish.result == 'success'");
+    expect(releaseWorkflow.match(/artifact_name: release-package/g)).toHaveLength(2);
+    expect(releaseWorkflow).not.toContain("gh release upload --clobber");
+  });
+
+  it("reconciles v2.1.0 only after publishing the accepted artifact", () => {
+    expect(releaseWorkflow).toContain('[[ "$version" == "2.1.0" ]]');
+    expect(releaseWorkflow).toContain("refs/tags/v2.1.0");
+    expect(releaseWorkflow).toContain("node scripts/release-approval.mjs --verify-artifact");
+    expect(releaseWorkflow).toContain(
+      "559cb2e6763aac02346f27a51f663a9aaa7df67ae64ab0dd60accdd5244bd9a7",
+    );
+    expect(releaseWorkflow).toContain("needs: [recover-v210, publish, assets]");
+    expect(releaseWorkflow).toContain("needs.assets.result == 'success'");
+    expect(releaseWorkflow).toContain("labels/autorelease%3A%20pending");
+    expect(releaseWorkflow).toContain("length <= 1 and all(.[]; . == $sha)");
   });
 
   it("requires the packed artifact to match the accepted SHA-256", () => {

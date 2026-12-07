@@ -1,0 +1,14 @@
+name: release-version-guard
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+jobs:
+  guard:
+    uses: yohi/.github/.github/workflows/common-release-version-guard.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
+    with:
+      label_driven: true
