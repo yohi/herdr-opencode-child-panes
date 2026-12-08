@@ -47,3 +47,34 @@ unset HERDR_CHILD_PANES_AUTH_PROFILE
 ```
 
 This is the safe disabled configuration. Candidate A is catalog-`VERIFIED` but formal host acceptance remains blocked, so do not set `HERDR_CHILD_PANES_AUTH_PROFILE` until host acceptance has been obtained; host acceptance is an operational prerequisite, not a runtime-checked flag. V2 loader installation through npm / `opencode plugin add` has not been verified.
+
+## OpenCode 2.4.2 candidate (not yet enabled)
+
+The separately catalogued `candidate-a-local-service-2.4.2` is
+`UNVERIFIED/NOT_APPROVED`. Do not opt in to it yet. The 2.3.2 approval,
+credential requirements, ownership and executable attestation are unchanged.
+The candidate SDK CI job checks compilation against 2.4.2 separately; it
+does not certify a live host or replace the committed dependency lock.
+
+To collect a read-only host authentication observation with the existing
+SDK, run from this repository with dependencies installed, inside the
+affected Herdr Root pane's shell (with the Root TUI exited). For the
+dotfiles-ai V2 launcher, match its private XDG namespace:
+
+```sh
+XDG_CONFIG_HOME="$HOME/.config/opencode-v2" \
+XDG_DATA_HOME="$HOME/.local/share/opencode-v2" \
+XDG_CACHE_HOME="$HOME/.cache/opencode-v2" \
+XDG_STATE_HOME="$HOME/.local/state/opencode-v2" \
+node scripts/probe-local-service.mjs 2.4.2
+```
+
+The probe prints only categorical outcomes and version/Herdr protocol
+metadata. It does not print credentials, URLs, response bodies or errors,
+create a session, mutate configuration, or operate on panes. It requires
+loopback discovery, matching server version, a credential, anonymous refusal
+and authenticated `server.info`; the Herdr environment must be genuine.
+A successful observation is a prerequisite for a bounded real Child-flow
+trial, not evidence that the full flow works. A failed/unknown observation
+does not authorize weaker authentication. Do not replace the current
+working profile or publish a compatibility claim until the trial is observed.

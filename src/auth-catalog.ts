@@ -24,6 +24,16 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
     defaultEnabled: false,
     evidence: "evidence-2026-12-06-child-flow-observed",
   }),
+  "candidate-a-local-service-2.4.2": Object.freeze({
+    verification: "UNVERIFIED",
+    adoption: "NOT_APPROVED",
+    opencodeVersion: "2.4.2",
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credentialRequired: true,
+    defaultEnabled: false,
+    evidence: "2.4.2-host-child-flow-not-run",
+  }),
   "socket-password": Object.freeze({
     verification: "REJECTED",
     adoption: "NOT_APPROVED",
