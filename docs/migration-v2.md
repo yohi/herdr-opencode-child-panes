@@ -24,7 +24,7 @@ The built-in TUI manager requires explicit opt-in to a catalogued profile that i
 ### How to migrate
 1. Remove `herdr-opencode-child-panes` from the OpenCode **server** `plugin` list (`options.serverUrl` / `HERDR_CHILD_PANES_SERVER_URL` are no longer read).
 2. The package exposes the TUI entry (`./tui`), but loading it is not production enablement; do not use it as a production replacement before technical verification and host acceptance.
-3. Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SESSION` and `HERDR_SOCKET_PATH` to the Root TUI; the passive Child also needs Herdr workspace and tab identity. Do not synthesize them outside a Herdr-managed pane. Only variables documented in the current [configuration reference](configuration.md) are consumed; in particular, `HERDR_CHILD_PANES_SERVER_URL` is no longer read.
+3. Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID` and `HERDR_SOCKET_PATH` to the Root TUI. `HERDR_SESSION` is optional for the default session and is normalized internally to `default` when absent; the passive Child also needs Herdr workspace and tab identity. Do not synthesize them outside a Herdr-managed pane. Only variables documented in the current [configuration reference](configuration.md) are consumed; in particular, `HERDR_CHILD_PANES_SERVER_URL` is no longer read.
 4. `HERDR_CHILD_PANES_AUTH_PROFILE` stays `unset` unless you explicitly opt in: Candidate A is approved and catalog-`VERIFIED` (2026-12-06) but ships disabled by design (`defaultEnabled: false`).
 
 ### Scope and residual risk

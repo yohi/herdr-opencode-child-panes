@@ -3,6 +3,7 @@ import { lookupAuthPolicy } from "./auth-catalog.js";
 import type { AuthObservation } from "./auth-profile.js";
 import { parseConfig } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
+import { herdrSessionIdentity } from "./herdr-session.js";
 import { createNativeManagement } from "./native-management.js";
 import { OPEN_CODE_READ_TIMEOUT_MS } from "./open-code-read.js";
 import { createPassiveManagement } from "./passive-attach.js";
@@ -91,7 +92,7 @@ function nonEmpty(value: string | undefined): string | undefined {
 
 function herdrEnvironment(env: NodeJS.ProcessEnv): HerdrEnvironment | undefined {
   const paneId = nonEmpty(env.HERDR_PANE_ID);
-  const herdrSession = nonEmpty(env.HERDR_SESSION);
+  const herdrSession = herdrSessionIdentity(env);
   const socketPath = nonEmpty(env.HERDR_SOCKET_PATH);
   if (!nonEmpty(env.HERDR_ENV) || !paneId || !herdrSession || !socketPath) return;
   return { paneId, herdrSession, socketPath };
@@ -251,7 +252,7 @@ async function setupRoot(
 
 function childPaneContext(env: NodeJS.ProcessEnv): PassiveSessionInput["paneContext"] | undefined {
   const paneId = nonEmpty(env.HERDR_PANE_ID);
-  const herdrSession = nonEmpty(env.HERDR_SESSION);
+  const herdrSession = herdrSessionIdentity(env);
   const socketPath = nonEmpty(env.HERDR_SOCKET_PATH);
   const workspaceId = nonEmpty(env.HERDR_WORKSPACE_ID);
   const tabId = nonEmpty(env.HERDR_TAB_ID);

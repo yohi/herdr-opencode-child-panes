@@ -6,9 +6,14 @@ import { Service } from "@opencode/client/service";
 const version = process.argv[2] ?? "2.4.2";
 const report = {
   expectedVersion: version,
-  herdrEnvironment: ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SESSION", "HERDR_SOCKET_PATH"].every(
-    (key) => Boolean(process.env[key]),
-  ),
+  herdrEnvironment:
+    ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"].every(
+      (key) => Boolean(process.env[key]) && process.env[key].trim() === process.env[key],
+    ) &&
+    (process.env.HERDR_SESSION === undefined ||
+      (process.env.HERDR_SESSION !== "" &&
+        process.env.HERDR_SESSION.trim() === process.env.HERDR_SESSION)),
+  herdrSessionKind: process.env.HERDR_SESSION === undefined ? "default" : "explicit",
   herdrVersion: null,
   herdrProtocol: null,
   registeredService: "unknown",

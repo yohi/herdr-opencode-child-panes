@@ -16,7 +16,7 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 | --- | --- |
 | `HERDR_ENV` | Herdr環境を識別します。Herdrが管理対象ペイン内に設定します。 |
 | `HERDR_PANE_ID` | このTUIをホストするHerdrペインIDです。Herdrが管理対象ペイン内に設定します。 |
-| `HERDR_SESSION` | Root所有権に必要なHerdr Session IDです。Herdrが設定します。 |
+| `HERDR_SESSION` | 名前付きHerdr Session ID（任意）。Herdr 0.9.4ではデフォルトセッション時に未設定となるため、内部識別子 `default` に正規化します。明示的な空文字・前後空白は拒否します。 |
 | `HERDR_SOCKET_PATH` | Root所有権に必要なHerdr socket pathです。Herdrが設定します。 |
 
 必須値が欠けている場合、Rootは初期化されません。Passive Childの初期化にはHerdr Workspace IDとTab IDも必要です。Herdr管理ペイン外でこれらの値を作らないでください。

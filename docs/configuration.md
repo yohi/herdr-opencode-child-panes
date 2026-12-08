@@ -10,7 +10,7 @@ The Native TUI lifecycle settings are read from environment variables. Invalid v
 | --- | --- |
 | `HERDR_ENV` | Identifies the Herdr environment. Herdr sets this inside the managed pane. |
 | `HERDR_PANE_ID` | ID of the Herdr pane hosting this TUI. Herdr sets this inside the managed pane. |
-| `HERDR_SESSION` | Herdr session identity required for Root ownership. Set by Herdr. |
+| `HERDR_SESSION` | Optional named Herdr session identity. Herdr 0.9.4 omits this for the default session; only absence maps internally to `default`. Explicit empty or whitespace-padded values are invalid. |
 | `HERDR_SOCKET_PATH` | Herdr socket path required for Root ownership. Set by Herdr. |
 
 If a required value is missing, the Root does not initialize. Passive Child setup additionally requires Herdr workspace and tab identity; do not synthesize Herdr values outside a Herdr-managed pane.

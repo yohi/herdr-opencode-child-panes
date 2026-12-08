@@ -1,4 +1,5 @@
 import { isSpawnableExecutablePath } from "./child-executable.js";
+import { herdrSessionIdentity } from "./herdr-session.js";
 import {
   type PassiveTarget,
   correlatePassiveTarget,
@@ -141,6 +142,8 @@ export async function buildPassiveChildLaunch(
     if (!evidence || !correlatePassiveTarget(encoded, evidence)) return;
     if (
       input.environment.HERDR_PANE_ID !== evidence.pane.paneId ||
+      herdrSessionIdentity(input.environment) !== evidence.pane.herdrSession ||
+      input.environment.HERDR_SOCKET_PATH !== evidence.pane.socketPath ||
       !(await input.verifyPane?.(evidence))
     )
       return;
