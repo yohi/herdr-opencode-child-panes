@@ -78,3 +78,40 @@ A successful observation is a prerequisite for a bounded real Child-flow
 trial, not evidence that the full flow works. A failed/unknown observation
 does not authorize weaker authentication. Do not replace the current
 working profile or publish a compatibility claim until the trial is observed.
+
+### Observed on 2026-12-08 (Owner-reported host probe)
+
+Probe source: commit `73db736bf90ac8909fe5903e89ed430c7f8fc9e7`.
+The Owner ran the documented probe in the real default Herdr session:
+
+```json
+{
+  "expectedVersion": "2.4.2",
+  "herdrEnvironment": true,
+  "herdrSessionKind": "default",
+  "herdrVersion": "0.9.4",
+  "herdrProtocol": 22,
+  "registeredService": "loopback",
+  "credential": "present",
+  "anonymous": "unauthorized",
+  "authenticated": "ok",
+  "serverVersion": "2.4.2",
+  "result": "READ_ONLY_AUTH_OBSERVATION_PASS"
+}
+```
+
+The SDK compatibility CI job on the same commit passed
+([run 48047593533](https://github.com/yohi/herdr-opencode-child-panes/actions/runs/48047593533)).
+Lint, typecheck and build passed. Unit tests had 639 passes, one skip and
+one failure in the Root-evidence subprocess fixture, which lacked the new
+session/socket prerequisites. The fixture is corrected without relaxing the
+launcher checks. The corrected commit requires its own CI result.
+
+These observations establish registered-service authentication, not the
+Root TUI's own connection, event normalization, guarded split/run, child
+executable binding, routing or completion. Those live operations remain
+NOT_RUN for 2.4.2. The candidate stays UNVERIFIED/NOT_APPROVED in the
+publishable source; an isolated, disposable trial may exercise the exact
+candidate policy with a test-only catalog override and disposable service
+credentials. No production credential use or automatic opt-in is authorized
+by this observation.
