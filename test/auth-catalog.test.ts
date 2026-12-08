@@ -32,9 +32,9 @@ describe("Candidate A authentication policy", () => {
       defaultEnabled: false,
     });
     expect(checkAuthProfile("candidate-a-local-service", server, observation).allowed).toBe(false);
-    expect(
-      checkAuthProfile("candidate-a-local-service-2.4.2", server, observation).allowed,
-    ).toBe(false);
+    expect(checkAuthProfile("candidate-a-local-service-2.4.2", server, observation).allowed).toBe(
+      false,
+    );
   });
 
   it("rejects the previously unsafe credential transports", () => {

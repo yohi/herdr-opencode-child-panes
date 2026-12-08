@@ -27,12 +27,23 @@ const report = {
 function localUrl(value) {
   try {
     const url = new URL(value);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
-        url.search || url.hash || url.pathname !== "/") return;
+    if (
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== "/"
+    )
+      return;
     const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    if (host === "localhost" || host === "::1" ||
-        /^127(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host) &&
-        host.split(".").every((part) => Number(part) <= 255)) return url;
+    if (
+      host === "localhost" ||
+      host === "::1" ||
+      (/^127(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host) &&
+        host.split(".").every((part) => Number(part) <= 255))
+    )
+      return url;
   } catch {
     // Malformed endpoints are never contacted.
   }
@@ -84,10 +95,14 @@ async function run() {
   report.authenticated = authenticated.kind;
   if (authenticated.kind !== "ok") return;
   const info = authenticated.info;
-  report.serverVersion = typeof info.version === "string" && /^\d+\.\d+\.\d+$/.test(info.version)
-    ? info.version : null;
-  if (info.version !== version || !Number.isSafeInteger(info.pid) || info.pid <= 0 ||
-      localUrl(info.urls?.[0])?.href !== url.href) {
+  report.serverVersion =
+    typeof info.version === "string" && /^\d+\.\d+\.\d+$/.test(info.version) ? info.version : null;
+  if (
+    info.version !== version ||
+    !Number.isSafeInteger(info.pid) ||
+    info.pid <= 0 ||
+    localUrl(info.urls?.[0])?.href !== url.href
+  ) {
     report.authenticated = "identity-mismatch";
     return;
   }
