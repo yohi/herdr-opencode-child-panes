@@ -67,6 +67,26 @@ const targetSchema = z.strictObject({
   }),
 });
 const passiveLauncherPath = fileURLToPath(new URL("./passive-launcher.js", import.meta.url));
+const PASSIVE_CHILD_RUNTIME_ENV_KEYS = [
+  "BUN_TMPDIR",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_RUNTIME_DIR",
+] as const;
+
+function isSafeRuntimeDirectory(value: string): boolean {
+  return (
+    value.length <= 1_024 &&
+    value.startsWith("/") &&
+    [...value].every((character) => {
+      const code = character.codePointAt(0) ?? 0;
+      return code >= 32 && code !== 127;
+    })
+  );
+}
 
 export type PassiveTarget = z.infer<typeof targetSchema>;
 type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
@@ -188,10 +208,23 @@ export function correlatePassiveTarget(
 }
 
 /** This only builds a non-secret command; it grants no authority to run it. */
-export function buildPassiveTargetCommand(target: PassiveTarget): string | undefined {
+export function buildPassiveTargetCommand(
+  target: PassiveTarget,
+  environment: Readonly<NodeJS.ProcessEnv> = process.env,
+): string | undefined {
   const encoded = encodePassiveTarget(target);
   if (!encoded) return;
   const captured = decodePassiveTarget(encoded);
   if (!captured) return;
-  return `HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET=${quoteShell(encoded)} node ${quoteShell(passiveLauncherPath)}`;
+  // Herdr runs this command from its own pane environment, not the Root TUI's.
+  // Forward only the non-secret directories needed for service discovery and
+  // Bun's native-library extraction; never copy the Root environment wholesale.
+  const runtimeEnvironment = PASSIVE_CHILD_RUNTIME_ENV_KEYS.flatMap((key) => {
+    const value = environment[key];
+    return typeof value === "string" && isSafeRuntimeDirectory(value)
+      ? [`${key}=${quoteShell(value)}`]
+      : [];
+  }).join(" ");
+  const prefix = runtimeEnvironment ? `${runtimeEnvironment} ` : "";
+  return `${prefix}HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET=${quoteShell(encoded)} node ${quoteShell(passiveLauncherPath)}`;
 }

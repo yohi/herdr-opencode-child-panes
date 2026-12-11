@@ -44,6 +44,36 @@ describe("non-secret passive target input", () => {
     expect(command).not.toMatch(/OPENCODE_(?:SERVER_)?PASSWORD/);
   });
 
+  it("forwards only allowlisted XDG and temporary-directory settings to the child pane", () => {
+    const command = boundary.buildPassiveTargetCommand(
+      createPassiveTargetFixture(Date.now(), "/workspace/child"),
+      {
+        BUN_TMPDIR: "/work/runtime tmp",
+        TMPDIR: "/work/runtime tmp",
+        XDG_CONFIG_HOME: "/tmp/oc-config",
+        XDG_DATA_HOME: "/tmp/oc-data",
+        XDG_STATE_HOME: "/tmp/oc-state",
+        XDG_CACHE_HOME: "/tmp/oc-cache",
+        XDG_RUNTIME_DIR: "/tmp/oc-runtime",
+        HERDR_PANE_ID: "spoofed-pane",
+        HERDR_SESSION: "spoofed-session",
+        OPENCODE_PASSWORD: "must-not-propagate",
+        AWS_SECRET_ACCESS_KEY: "must-not-propagate",
+      },
+    );
+    expect(command).toContain("BUN_TMPDIR='/work/runtime tmp'");
+    expect(command).toContain("TMPDIR='/work/runtime tmp'");
+    expect(command).toContain("XDG_CONFIG_HOME='/tmp/oc-config'");
+    expect(command).toContain("XDG_DATA_HOME='/tmp/oc-data'");
+    expect(command).toContain("XDG_STATE_HOME='/tmp/oc-state'");
+    expect(command).toContain("XDG_CACHE_HOME='/tmp/oc-cache'");
+    expect(command).toContain("XDG_RUNTIME_DIR='/tmp/oc-runtime'");
+    expect(command).not.toContain("spoofed-pane");
+    expect(command).not.toContain("spoofed-session");
+    expect(command).not.toContain("must-not-propagate");
+    expect(command).not.toMatch(/OPENCODE_PASSWORD|AWS_SECRET_ACCESS_KEY/);
+  });
+
   it("accepts supplementary-plane identity characters", () => {
     const unicodeTarget = { ...target, launchId: "launch-😀" };
     expect(boundary.decodePassiveTarget(JSON.stringify(unicodeTarget), now)).toEqual(unicodeTarget);

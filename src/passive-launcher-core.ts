@@ -63,6 +63,7 @@ const CHILD_ENV_KEYS = [
   "LC_ALL",
   "LC_CTYPE",
   "TZ",
+  "BUN_TMPDIR",
   "TMPDIR",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
