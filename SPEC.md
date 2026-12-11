@@ -242,7 +242,7 @@ On `session.created`, the plugin asynchronously resolves the parent to the calle
 
 ## 10. Acceptance criteria / invariants
 
-- The Root initializes only when Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_SESSION`, and `HERDR_SOCKET_PATH`, and `HERDR_CHILD_PANES` is not explicitly disabled. The passive Child also requires workspace and tab identity.
+- The Root initializes only when Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID`, and `HERDR_SOCKET_PATH`, and `HERDR_CHILD_PANES` is not explicitly disabled. `HERDR_SESSION` identifies a named session; only when it is unset is it normalized internally to `default`. An explicitly empty or whitespace-padded value is rejected, and the environment variable itself is never generated or changed. The passive Child also requires workspace and tab identity.
 - Pane management remains disabled unless an explicitly selected catalog profile is both `VERIFIED` and `APPROVED` and runtime authentication evidence matches; Candidate A now satisfies the catalog (`VERIFIED`/`APPROVED`) but ships `defaultEnabled: false`, so it starts only under explicit opt-in.
 - Every tracked child session is in exactly one state at a time.
 - A pane is created only after a supported V2 activity event for a tracked child session; raw busy status alone never creates a pane.
