@@ -19,17 +19,65 @@ const parentEnv = {
   PATH: "/usr/bin",
   HOME: "/home/test",
   TERM: "xterm-256color",
+  BUN_TMPDIR: "/home/test/.bun-tmp",
   XDG_STATE_HOME: "/home/test/.local/state",
   OPENCODE_SERVER_PASSWORD: "must-not-propagate",
   AWS_SECRET_ACCESS_KEY: "must-not-propagate",
   HERDR_ENV: "1",
   HERDR_PANE_ID: target.pane.paneId,
+  HERDR_SESSION: target.pane.herdrSession,
+  HERDR_SOCKET_PATH: target.pane.socketPath,
   HERDR_CHILD_PANES_PASSIVE: "1",
   HERDR_CHILD_PANES_TARGET: encodedTarget,
 };
 const verifiedExecutable = "/workspace/verified-opencode";
 
 describe("Candidate A passive child launch planning", () => {
+  it("allows matching default-session evidence without exporting a synthetic session", async () => {
+    const defaultTarget = { ...target, pane: { ...target.pane, herdrSession: "default" } };
+    const encoded = encodePassiveTarget(defaultTarget);
+    const plan = await buildPassiveChildLaunch({
+      encodedTarget: encoded,
+      environment: {
+        ...parentEnv,
+        HERDR_SESSION: undefined,
+        HERDR_CHILD_PANES_TARGET: encoded,
+      },
+      launchEvidence: async () => defaultTarget,
+      verifyPane: async () => true,
+      consumeLaunch: async () => true,
+      resolveExecutable: async () => verifiedExecutable,
+      discover: async () => endpoint,
+      inspect: async () => serverInfo,
+    });
+    expect(plan?.environment.OPENCODE_PASSWORD).toBe(password);
+    expect(plan?.environment.HERDR_SESSION).toBeUndefined();
+    expect(plan?.environment.HERDR_SOCKET_PATH).toBe(target.pane.socketPath);
+  });
+
+  it.each([
+    { HERDR_SESSION: undefined },
+    { HERDR_SESSION: "" },
+    { HERDR_SESSION: "other" },
+    { HERDR_SOCKET_PATH: "/wrong.sock" },
+    { HERDR_SOCKET_PATH: undefined },
+  ])("rejects mismatched session/socket before credential discovery: %j", async (override) => {
+    const discover = vi.fn(async () => endpoint);
+    const consumeLaunch = vi.fn(async () => true);
+    const plan = await buildPassiveChildLaunch({
+      encodedTarget,
+      environment: { ...parentEnv, ...override },
+      launchEvidence: async () => target,
+      verifyPane: async () => true,
+      consumeLaunch,
+      resolveExecutable: async () => verifiedExecutable,
+      discover,
+      inspect: async () => serverInfo,
+    });
+    expect(plan).toBeUndefined();
+    expect(consumeLaunch).not.toHaveBeenCalled();
+    expect(discover).not.toHaveBeenCalled();
+  });
   it("does not discover credentials without independently verified live Root launch evidence", async () => {
     const discover = vi.fn(async () => endpoint);
     const plan = await buildPassiveChildLaunch({
@@ -157,9 +205,12 @@ describe("Candidate A passive child launch planning", () => {
         PATH: "/usr/bin",
         HOME: "/home/test",
         TERM: "xterm-256color",
+        BUN_TMPDIR: "/home/test/.bun-tmp",
         XDG_STATE_HOME: "/home/test/.local/state",
         HERDR_ENV: "1",
         HERDR_PANE_ID: target.pane.paneId,
+        HERDR_SESSION: target.pane.herdrSession,
+        HERDR_SOCKET_PATH: target.pane.socketPath,
         HERDR_CHILD_PANES_PASSIVE: "1",
         HERDR_CHILD_PANES_TARGET: encodedTarget,
         OPENCODE_PASSWORD: password,

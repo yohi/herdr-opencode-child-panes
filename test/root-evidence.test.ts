@@ -127,6 +127,8 @@ function launchInput(
         HERDR_CHILD_PANES_PASSIVE: "1",
         HERDR_CHILD_PANES_TARGET: encoded ?? "",
         HERDR_PANE_ID: target.pane.paneId,
+        HERDR_SESSION: target.pane.herdrSession,
+        HERDR_SOCKET_PATH: target.pane.socketPath,
         PATH: "/usr/bin",
       },
       launchEvidence: createRootEvidenceProvider({ encodedTarget: encoded }),
@@ -163,6 +165,8 @@ async function launcherBundle(): Promise<string> {
             HERDR_CHILD_PANES_PASSIVE: "1",
             HERDR_CHILD_PANES_TARGET: encoded,
             HERDR_PANE_ID: target.pane.paneId,
+            HERDR_SESSION: process.env.HERDR_SESSION,
+            HERDR_SOCKET_PATH: process.env.HERDR_SOCKET_PATH,
           },
           launchEvidence: createRootEvidenceProvider({ encodedTarget: encoded }),
           verifyPane: async () => true,
@@ -202,7 +206,12 @@ async function launcherBundle(): Promise<string> {
 
 async function launcherProcess(bundle: string, target: PassiveTarget) {
   const { stdout } = await run(process.execPath, [bundle], {
-    env: { PATH: process.env.PATH ?? "", TARGET: JSON.stringify(target) },
+    env: {
+      PATH: process.env.PATH ?? "",
+      TARGET: JSON.stringify(target),
+      HERDR_SESSION: target.pane.herdrSession,
+      HERDR_SOCKET_PATH: target.pane.socketPath,
+    },
   });
   return JSON.parse(stdout.trim()) as { plan: boolean; discovered: number };
 }
@@ -414,6 +423,8 @@ describe("launcher pane identity admission", () => {
           HERDR_CHILD_PANES_PASSIVE: "1",
           HERDR_CHILD_PANES_TARGET: encodePassiveTarget(target) ?? "",
           HERDR_PANE_ID: "other-pane",
+          HERDR_SESSION: target.pane.herdrSession,
+          HERDR_SOCKET_PATH: target.pane.socketPath,
         },
       },
     ]) {

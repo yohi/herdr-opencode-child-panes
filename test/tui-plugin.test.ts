@@ -419,6 +419,19 @@ describe("Root Native TUI wiring", () => {
     await disposal;
   });
 
+  it("initializes the default session without HERDR_SESSION and preserves the socket identity", async () => {
+    const h = await host();
+    const { runtimes, startManagement } = await startRoot(h, {
+      env: { ...h.env, HERDR_SESSION: undefined },
+    });
+    expect(startManagement).toHaveBeenCalledTimes(1);
+    expect(runtimes[0].owner.getBinding().pane).toMatchObject({
+      herdrSession: "default",
+      socketPath: h.env.HERDR_SOCKET_PATH,
+      paneId: h.env.HERDR_PANE_ID,
+    });
+  });
+
   it("does not start management or hold locks without host prerequisites", async () => {
     const h = await host();
     for (const env of [
@@ -571,10 +584,15 @@ async function attachChild(
     blockStatusWriteAt?: number;
     heartbeatMs?: number;
     useProcessEnv?: boolean;
+    defaultSession?: boolean;
+    childSessionOverride?: string;
   } = {},
 ) {
   const h = await host();
-  const { root, runtimes } = await startRoot(h);
+  const { root, runtimes } = await startRoot(
+    h,
+    options.defaultSession ? { env: { ...h.env, HERDR_SESSION: undefined } } : {},
+  );
   const runtime = runtimes[0];
   const split = await runtime.guarded.executeAttachSplit(
     { kind: "split", paneId: "root", generation: runtime.owner.generation },
@@ -593,7 +611,7 @@ async function attachChild(
   const childEnv = {
     HERDR_ENV: "1",
     HERDR_PANE_ID: "child-pane",
-    HERDR_SESSION: "fixture",
+    HERDR_SESSION: options.childSessionOverride ?? (options.defaultSession ? undefined : "fixture"),
     HERDR_SOCKET_PATH: "/tmp/herdr-test.sock",
     HERDR_WORKSPACE_ID: "w",
     HERDR_TAB_ID: "t",
@@ -625,6 +643,27 @@ async function attachChild(
 }
 
 describe("Passive child Native TUI wiring", () => {
+  it("attaches a default-session Child with no HERDR_SESSION", async () => {
+    const { runtime, target, childHost, childManagement } = await attachChild({
+      defaultSession: true,
+    });
+    expect(target.pane.herdrSession).toBe("default");
+    await vi.waitFor(() =>
+      expect(childHost.navigate).toHaveBeenCalledWith({ type: "session", sessionID: "child" }),
+    );
+    await vi.waitFor(async () => expect(await runtime.confirmLaunch(target.launchId)).toBe(true));
+    expect(childManagement).not.toHaveBeenCalled();
+  });
+
+  it("rejects a named Child for a default-session Root", async () => {
+    const { childHost, childManagement } = await attachChild({
+      defaultSession: true,
+      childSessionOverride: "other",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(childHost.navigate).not.toHaveBeenCalled();
+    expect(childManagement).not.toHaveBeenCalled();
+  });
   it("navigates to the existing child, publishes completion and status, and the Root confirms it", async () => {
     const { runtime, target, childHost, childManagement } = await attachChild();
     await vi.waitFor(() =>

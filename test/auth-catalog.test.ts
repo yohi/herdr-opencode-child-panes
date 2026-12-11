@@ -16,6 +16,27 @@ describe("Candidate A authentication policy", () => {
     });
   });
 
+  it("does not transfer 2.3.2 approval to the 2.4.2 candidate", () => {
+    const server = { pid: 42, version: "2.4.2", canonicalUrl: "http://127.0.0.1:3000/" };
+    const observation = {
+      server,
+      herdrVersion: "0.9.4",
+      protocolVersion: 22,
+      credential: "present" as const,
+      authentication: "authenticated" as const,
+    };
+    expect(lookupAuthPolicy("candidate-a-local-service-2.4.2")).toMatchObject({
+      verification: "UNVERIFIED",
+      adoption: "NOT_APPROVED",
+      opencodeVersion: "2.4.2",
+      defaultEnabled: false,
+    });
+    expect(checkAuthProfile("candidate-a-local-service", server, observation).allowed).toBe(false);
+    expect(checkAuthProfile("candidate-a-local-service-2.4.2", server, observation).allowed).toBe(
+      false,
+    );
+  });
+
   it("rejects the previously unsafe credential transports", () => {
     expect(lookupAuthPolicy("cli-env-password")?.verification).toBe("REJECTED");
     expect(lookupAuthPolicy("socket-password")?.verification).toBe("REJECTED");

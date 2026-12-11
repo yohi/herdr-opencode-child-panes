@@ -81,3 +81,30 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Build plugin
         run: npm run build
+
+  compatibility-242:
+    name: OpenCode 2.4.2 candidate SDK check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - name: Check candidate SDK without modifying production dependency pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          cp package.json package-lock.json tsconfig.json "$scratch/"
+          cp -R src "$scratch/"
+          cd "$scratch"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact @opencode/client@2.4.2
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --save-dev --save-exact @opencode/plugin@2.4.2 @opencode/theme@2.4.2
+          npm ls @opencode/client @opencode/plugin @opencode/theme --depth=0
+          npm run typecheck
+          npm run build

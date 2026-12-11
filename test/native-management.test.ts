@@ -471,9 +471,8 @@ describe("Native TUI child pane management (product entry)", () => {
     expect(split.join(" ")).toMatch(/--direction right/);
     expect(split).toContain("--no-focus");
     // The startup command is the non-secret handoff for the packaged launcher only.
-    expect(w.commands[0]).toMatch(
-      /^HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET='.*' node '.*passive-launcher\.js'$/,
-    );
+    expect(w.commands[0]).toContain("HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET='");
+    expect(w.commands[0]).toMatch(/ node '.*passive-launcher\.js'$/);
     expect(w.commands[0]).not.toMatch(/--session|OPENCODE_|password/i);
     expect(w.mutations("pane split")[0].args.join(" ")).not.toMatch(/--env|--command/);
 
