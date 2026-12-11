@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.1.0...v2.2.0) (2026-12-11)
+
+
+### Features
+
+* prepare guarded OpenCode 2.4.2 compatibility candidate and host probe ([e37d1f6](https://github.com/yohi/herdr-opencode-child-panes/commit/e37d1f668442726ba4a4796a8c03a74d9b657907))
+* prepare OpenCode 2.4.2 compatibility without weakening authentication ([e627d8e](https://github.com/yohi/herdr-opencode-child-panes/commit/e627d8e0a403cdd126a6a546f86d3ead343f93fb))
+
+
+### Bug Fixes
+
+* recognize Herdr default session without synthesizing environment identity ([2f891b2](https://github.com/yohi/herdr-opencode-child-panes/commit/2f891b24d3f6906376c2dfab4940e84cd5c3898f))
+* 子Paneへランタイム環境を限定伝搬 ([1b3367a](https://github.com/yohi/herdr-opencode-child-panes/commit/1b3367a6c4cf05ff8767b7487d9f771b7d08a87b))
+
 ## [2.1.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.0.0...v2.1.0) (2026-12-06)
 
 
