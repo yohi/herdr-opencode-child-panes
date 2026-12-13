@@ -1092,3 +1092,148 @@ describe.skipIf(process.platform !== "linux")(
     });
   },
 );
+
+/**
+ * Shared fixture for startup-authority command consistency: the authority record
+ * and the dispatched command must be built from the same env snapshot and
+ * diagnostic correlation, as the real attach path does.
+ */
+async function issueStartupFixture(
+  owner: Owner,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  diagnosticCorrelation?: {
+    readonly rootCorrelation: number;
+    readonly childCorrelation: number;
+  },
+) {
+  const runner = createSplitRunner();
+  const guard = createGuard(owner, runner);
+  const auth = limitedAuth(owner);
+  const split = await guard.executeAttachSplit(splitInput(owner), auth);
+  expect(split.status).toBe("applied");
+  const registry = createRootLaunchRegistry(owner);
+  const target = await registry.issue(
+    split,
+    {
+      sessionId: "child-session",
+      incarnation: 2,
+      location: { directory: "/work", workspaceID: null },
+    },
+    "launch-gen",
+  );
+  if (!target) throw new Error("target missing");
+  const authority = await registry.startupAuthority(
+    target.launchId,
+    environment,
+    diagnosticCorrelation,
+  );
+  const command = buildPassiveTargetCommand(target, environment, diagnosticCorrelation);
+  if (!authority || !command) throw new Error("authority missing");
+  return { runner, guard, auth, target, authority, command };
+}
+
+function startupRequest(
+  target: { readonly pane: { readonly paneId: string } },
+  command: string,
+  owner: Owner,
+) {
+  return {
+    kind: "run" as const,
+    paneId: target.pane.paneId,
+    command,
+    generation: owner.generation,
+  };
+}
+
+const debugEnvironment = { HERDR_CHILD_PANES_DEBUG: "1" };
+const startupCorrelation = { rootCorrelation: 1, childCorrelation: 4 };
+
+describe.skipIf(process.platform !== "linux")("startup authority command consistency", () => {
+  it("admits a debug-enabled correlated 2.5.1 startup built from the same command snapshot", async () => {
+    await withOwner(
+      "startup-debug-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          debugEnvironment,
+          startupCorrelation,
+        );
+        // The launched child command must carry the diagnostic correlation.
+        expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_ROOT=1");
+        expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_CHILD=4");
+        expect(
+          (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
+            .status,
+        ).toBe("applied");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+
+  it("rejects a dispatch command tampered after authority issuance", async () => {
+    await withOwner(
+      "startup-tamper-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          debugEnvironment,
+          startupCorrelation,
+        );
+        expect(
+          await guard.executeStartup(
+            startupRequest(target, `${command} echo tampered`, owner),
+            authority,
+            auth,
+          ),
+        ).toEqual({ status: "rejected", reason: "startup-invalid" });
+        expect(
+          (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
+            .status,
+        ).toBe("applied");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+
+  it("keeps the one-use startup authority consumed after a debug-enabled startup", async () => {
+    await withOwner(
+      "startup-replay-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          debugEnvironment,
+          startupCorrelation,
+        );
+        const request = startupRequest(target, command, owner);
+        expect((await guard.executeStartup(request, authority, auth)).status).toBe("applied");
+        expect(await guard.executeStartup(request, authority, auth)).toEqual({
+          status: "rejected",
+          reason: "startup-invalid",
+        });
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+
+  it("keeps the debug-disabled identical-command path working", async () => {
+    await withOwner(
+      "startup-plain-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          process.env,
+        );
+        expect(command).not.toContain("HERDR_CHILD_PANES_DIAGNOSTIC_ROOT");
+        expect(
+          (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
+            .status,
+        ).toBe("applied");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+});

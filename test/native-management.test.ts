@@ -8,6 +8,7 @@ import type { ChildEvidence } from "../src/guarded-herdr-client.js";
 import { createTypedHerdrClient } from "../src/herdr-client.js";
 import { createGuardedAdapters } from "../src/native-management.js";
 import type { RootRuntime } from "../src/root-runtime.js";
+import type { RuntimeDiagnostics } from "../src/runtime-diagnostics.js";
 import { type TuiDependencies, setupTui } from "../src/tui-plugin.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
 import { managedLayoutFixture } from "../test-support/managed-layout-fixture.js";
@@ -435,6 +436,67 @@ async function fixtureObservation() {
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("Native TUI child pane management (product entry)", () => {
+  it("traces Native event processing through guarded split and attach with no identifiers", async () => {
+    const w = await world({ heartbeatMs: 2_000 });
+    const records: Array<{
+      event: string;
+      outcome: string;
+      childCorrelation?: number;
+    }> = [];
+    const correlationById = new Map<string, number>();
+    const diagnostics: RuntimeDiagnostics = {
+      record(event, outcome, metadata) {
+        records.push({
+          event,
+          outcome,
+          ...(metadata?.childCorrelation === undefined
+            ? {}
+            : { childCorrelation: metadata.childCorrelation }),
+        });
+      },
+      correlateChild(sessionId) {
+        let correlation = correlationById.get(sessionId);
+        if (correlation === undefined) {
+          correlation = correlationById.size + 1;
+          correlationById.set(sessionId, correlation);
+        }
+        return correlation;
+      },
+      rootCorrelation: () => 1,
+      isEnabled: () => true,
+      flush: async () => {},
+      path: () => "",
+    };
+    const { cleanup } = await w.startRoot({ diagnostics });
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+
+    w.created("child", w.rootId);
+    w.active("child");
+    await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+    await vi.waitFor(
+      () =>
+        expect(records.map(({ event, outcome }) => `${event}:${outcome}`)).toContain(
+          "attach.result:attached",
+        ),
+      { timeout: 3_000 },
+    );
+
+    const events = records.map(({ event, outcome }) => `${event}:${outcome}`);
+    expect(events).toContain("event.subscription:started");
+    expect(events).toContain("event.normalization:accepted");
+    expect(events).toContain("child.ownership:owned");
+    expect(events).toContain("child.registration:registered");
+    expect(events).toContain("split.result:applied");
+    expect(events).toContain("attach.result:attached");
+    expect(
+      records
+        .filter(({ childCorrelation }) => childCorrelation !== undefined)
+        .every(({ childCorrelation }) => childCorrelation === 1),
+    ).toBe(true);
+    expect(JSON.stringify(records)).not.toContain(w.rootId);
+    await cleanup?.();
+  });
+
   it("aborts a stalled attach read so disposal rolls back before returning", async () => {
     const w = await world({ stallAttachSessionRead: true });
     const timeoutMs = 100;

@@ -14,6 +14,7 @@ import type { ChildOwnershipResolver } from "./ownership-resolver.js";
 import { createPaneOrchestrator } from "./pane-orchestrator.js";
 import { buildPassiveTargetCommand } from "./passive-target.js";
 import type { RootRuntime } from "./root-runtime.js";
+import type { RuntimeDiagnostics } from "./runtime-diagnostics.js";
 import { canonicalServerUrl } from "./server-url.js";
 import type { HerdrChildPanesConfig, HerdrClient, ResizePaneInput } from "./types.js";
 import { type V2Event, normalizeV2Event } from "./v2-events.js";
@@ -25,6 +26,46 @@ type Session = Awaited<ReturnType<Context["client"]["session"]["get"]>>;
 const DEFAULT_COMPLETION_TIMEOUT_MS = 30_000;
 const DEFAULT_COMPLETION_POLL_MS = 250;
 const MAX_ANCESTRY_DEPTH = 64;
+const SAFE_GUARD_REASONS = new Set([
+  "not-authorized",
+  "authorization-lost",
+  "quarantined",
+  "guard-failed",
+  "stopping",
+  "owner-invalid",
+  "auth-denied",
+  "unverified-target",
+  "startup-invalid",
+  "rollback-invalid",
+  "target-mismatch",
+  "marker-unavailable",
+  "precondition-lost",
+  "startup-consumed",
+  "identity-lost",
+  "operation-failed",
+  "confirmed-not-applied",
+  "invalid-response",
+  "unverified",
+  "operation-or-verification-failed",
+  "invalid-input",
+]);
+
+function recordGuardResult(
+  diagnostics: RuntimeDiagnostics | undefined,
+  result: { readonly status: "applied" | "rejected" | "unknown"; readonly reason?: string },
+  childCorrelation?: number,
+): void {
+  diagnostics?.record("guard.result", result.status, {
+    ...(childCorrelation === undefined ? {} : { childCorrelation }),
+  });
+  if (result.reason !== undefined) {
+    diagnostics?.record(
+      "guard.reason",
+      SAFE_GUARD_REASONS.has(result.reason) ? result.reason : "other",
+      { ...(childCorrelation === undefined ? {} : { childCorrelation }) },
+    );
+  }
+}
 
 /** A terminal UI must never be written to by a plugin, so nothing is logged here. */
 const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -45,6 +86,7 @@ export interface NativeManagementOptions {
       | "management-started"
       | "limited-management-started",
   ) => void;
+  readonly diagnostics?: RuntimeDiagnostics;
   /** Non-secret observations the Root can obtain itself; absent means unknown (denied). */
   readonly observation?: () => Promise<Omit<AuthObservation, "server"> | undefined>;
   readonly completionTimeoutMs?: number;
@@ -59,6 +101,15 @@ function sameLocation(
   return left !== undefined && right !== undefined && left.directory === right.directory;
 }
 
+function normalizedSessionId(event: ReturnType<typeof normalizeV2Event>): string | undefined {
+  if (!event || typeof event.properties !== "object" || event.properties === null) return;
+  const properties = event.properties as Record<string, unknown>;
+  if (typeof properties.sessionID === "string") return properties.sessionID;
+  const info = properties.info;
+  if (typeof info === "object" && info !== null && "id" in info && typeof info.id === "string")
+    return info.id;
+}
+
 /**
  * Ownership is never taken from an event's claims alone: the child, its whole
  * ancestry and the Root are re-read through the public session API, all in the
@@ -70,6 +121,7 @@ function createObservedOwnership(input: {
   readonly rootIncarnation: number;
   readonly location: { readonly directory: string };
   readonly registry: ReturnType<typeof createChildSessionRegistry>;
+  readonly diagnostics?: RuntimeDiagnostics;
 }): ChildOwnershipResolver {
   return {
     async isOwnedChild({ sessionId, parentId }) {
@@ -103,6 +155,9 @@ function createObservedOwnership(input: {
         }
         return false;
       } catch {
+        input.diagnostics?.record("child.ownership", "lookup-failed", {
+          childCorrelation: input.diagnostics.correlateChild(sessionId),
+        });
         return false;
       }
     },
@@ -127,8 +182,12 @@ export function createGuardedAdapters(input: {
   readonly maxPanes: number;
   readonly registry: ChildSessionRegistry;
   readonly isStopped: () => boolean;
+  readonly diagnostics?: RuntimeDiagnostics;
 }) {
   const { runtime, herdr, auth } = input;
+  const childCorrelation = (sessionId: string) => ({
+    ...(input.diagnostics ? { childCorrelation: input.diagnostics.correlateChild(sessionId) } : {}),
+  });
   const generation = runtime.owner.generation;
   const splits = new Map<string, MutationResult<TypedMutationEvidence>>();
   const attachedSplits = new Map<
@@ -149,14 +208,25 @@ export function createGuardedAdapters(input: {
     },
     async splitPane(request) {
       // Credentials and commands never travel through Herdr at split time.
-      if (request.env && Object.keys(request.env).length > 0) return null;
-      if (request.command !== undefined) return null;
-      if (request.direction !== "right" && request.direction !== "down") return null;
+      if (request.env && Object.keys(request.env).length > 0) {
+        input.diagnostics?.record("split.result", "guard-rejected");
+        return null;
+      }
+      if (request.command !== undefined) {
+        input.diagnostics?.record("split.result", "guard-rejected");
+        return null;
+      }
+      if (request.direction !== "right" && request.direction !== "down") {
+        input.diagnostics?.record("split.result", "guard-rejected");
+        return null;
+      }
       if (
         !input.registry.hasPaneCapacityReservation() ||
         input.registry.paneCapacityCount() > input.maxPanes
-      )
+      ) {
+        input.diagnostics?.record("split.result", "guard-rejected");
         return null;
+      }
       const result = await runtime.guarded.executeAttachSplit(
         {
           kind: "split",
@@ -169,6 +239,20 @@ export function createGuardedAdapters(input: {
         },
         auth,
       );
+      recordGuardResult(input.diagnostics, result);
+      input.diagnostics?.record(
+        "split.result",
+        result.status === "applied"
+          ? result.value.kind === "split" && result.value.pane
+            ? "applied"
+            : "rejected"
+          : result.status,
+      );
+      if (result.status === "applied" && result.value.kind === "split" && result.value.pane) {
+        input.diagnostics?.record("split.result", "pane-confirmed");
+      } else if (result.status === "applied") {
+        input.diagnostics?.record("split.result", "pane-missing");
+      }
       if (result.status === "unknown") input.registry.retainUnknownPaneCapacity();
       if (result.status !== "applied" || result.value.kind !== "split" || !result.value.pane)
         return null;
@@ -204,6 +288,7 @@ export function createGuardedAdapters(input: {
   async function rollbackPane(paneId: string): Promise<boolean> {
     const split = splits.get(paneId);
     if (!split) return false;
+    input.diagnostics?.record("rollback.result", "requested");
     // Startup authority is revoked before rollback; the exact split proof stays
     // local until the Guard verifies that this pane was closed.
     runtime.retire(paneId);
@@ -211,7 +296,15 @@ export function createGuardedAdapters(input: {
       { kind: "close", paneId, generation },
       split,
     );
-    if (result.status !== "applied") return false;
+    recordGuardResult(input.diagnostics, result);
+    input.diagnostics?.record(
+      "rollback.result",
+      result.status === "applied" ? "applied" : result.status,
+    );
+    if (result.status !== "applied") {
+      input.diagnostics?.record("rollback.result", "recovery-retained");
+      return false;
+    }
     splits.delete(paneId);
     input.registry.releasePaneCapacity(paneId);
     return true;
@@ -292,11 +385,20 @@ export function createGuardedAdapters(input: {
 
   const attachLauncher: AttachLauncher = {
     async attach({ paneId, sessionId }) {
+      const startedAt = performance.now();
+      const correlation = childCorrelation(sessionId);
       const split = splits.get(paneId);
-      if (!split) return false;
+      if (!split) {
+        input.diagnostics?.record("attach.result", "failed", correlation);
+        return false;
+      }
       const fail = (): false => {
         // Revoke the launch so a late child cannot complete; the pane is left as is.
         runtime.retire(paneId);
+        input.diagnostics?.record("attach.result", "failed", {
+          ...correlation,
+          elapsedMs: performance.now() - startedAt,
+        });
         return false;
       };
       try {
@@ -317,27 +419,54 @@ export function createGuardedAdapters(input: {
           },
           randomUUID(),
         );
+        if (target) input.diagnostics?.record("attach.result", "launch-issued", correlation);
         if (!target || Date.now() >= deadline || input.isStopped()) return fail();
-        const authority = await runtime.registry.startupAuthority(target.launchId);
-        const command = buildPassiveTargetCommand(target);
+        // The authority record and the dispatched command must be built from the
+        // same env snapshot and diagnostic correlation, or the guard's exact
+        // command match rejects the startup.
+        const commandCorrelation = input.diagnostics?.isEnabled()
+          ? {
+              rootCorrelation: input.diagnostics.rootCorrelation(),
+              childCorrelation: correlation.childCorrelation ?? 0,
+            }
+          : undefined;
+        const authority = await runtime.registry.startupAuthority(
+          target.launchId,
+          process.env,
+          commandCorrelation,
+        );
+        const command = buildPassiveTargetCommand(target, process.env, commandCorrelation);
+        if (authority && command)
+          input.diagnostics?.record("attach.result", "authority-confirmed", correlation);
+        else input.diagnostics?.record("attach.result", "command-rejected", correlation);
         if (!authority || !command || Date.now() >= deadline || input.isStopped()) return fail();
         const run = await runtime.guarded.executeStartup(
           { kind: "run", paneId: target.pane.paneId, command, generation },
           authority,
           auth,
         );
+        recordGuardResult(input.diagnostics, run, correlation.childCorrelation);
         // An unknown result already quarantines the guard; it is never retried here.
-        if (run.status !== "applied" || Date.now() >= deadline || input.isStopped()) return fail();
+        if (run.status !== "applied") {
+          input.diagnostics?.record("attach.result", "startup-rejected", correlation);
+          return fail();
+        }
+        if (Date.now() >= deadline || input.isStopped()) return fail();
 
         // Success is the Root's own confirmation of the child's completion, followed by
         // continuously revalidated child evidence, never merely a started process.
         let confirmed = false;
         while (Date.now() < deadline && !input.isStopped()) {
-          if (!confirmed) confirmed = await runtime.confirmLaunch(target.launchId);
+          if (!confirmed) {
+            confirmed = await runtime.confirmLaunch(target.launchId);
+            if (confirmed)
+              input.diagnostics?.record("attach.result", "completion-confirmed", correlation);
+          }
           if (Date.now() >= deadline || input.isStopped()) break;
           if (confirmed) {
             const evidence = await runtime.childEvidence(target.pane.paneId);
             if (evidence && Date.now() < deadline && !input.isStopped()) {
+              input.diagnostics?.record("attach.result", "evidence-confirmed", correlation);
               splits.delete(paneId);
               attachedSplits.set(paneId, {
                 split,
@@ -349,6 +478,10 @@ export function createGuardedAdapters(input: {
           if (!(await runtime.owner.validate())) break;
           await sleep(input.completionPollMs);
         }
+        input.diagnostics?.record("attach.result", "timeout", {
+          ...correlation,
+          elapsedMs: performance.now() - startedAt,
+        });
         return fail();
       } catch {
         return fail();
@@ -419,9 +552,26 @@ export function createNativeManagement(
       },
     };
 
+    let successfulActivationDiagnosis:
+      | "management-started"
+      | "limited-management-started"
+      | undefined;
     if (options.diagnose) {
       try {
         const binding = runtime.owner.getBinding();
+        const observed = await auth.observe();
+        options.diagnostics?.record(
+          "authentication.result",
+          observed ? "service-available" : "service-unavailable",
+        );
+        if (observed) {
+          if (observed.credential !== "unknown") {
+            options.diagnostics?.record(
+              "authentication.result",
+              observed.credential === "present" ? "credential-present" : "credential-absent",
+            );
+          }
+        }
         const decision = checkAuthProfile(
           options.profile,
           {
@@ -429,14 +579,22 @@ export function createNativeManagement(
             version: binding.server.version,
             canonicalUrl: canonicalServerUrl(binding.server.urls[0]) ?? "",
           },
-          await auth.observe(),
+          observed,
           { limitedUseOptIn: options.limitedUseOptIn },
         );
         if (decision.allowed) {
-          options.diagnose(
-            options.limitedUseOptIn ? "limited-management-started" : "management-started",
-          );
+          options.diagnostics?.record("authentication.result", "version-match");
+          options.diagnostics?.record("authentication.result", "authenticated");
+          successfulActivationDiagnosis = options.limitedUseOptIn
+            ? "limited-management-started"
+            : "management-started";
         } else {
+          if (decision.reason === "version-mismatch")
+            options.diagnostics?.record("authentication.result", "version-mismatch");
+          else if (decision.reason === "server-mismatch")
+            options.diagnostics?.record("authentication.result", "guard-denied");
+          else options.diagnostics?.record("authentication.result", "version-match");
+          options.diagnostics?.record("authentication.result", "authentication-denied");
           options.diagnose(
             decision.reason === "version-mismatch" || decision.reason === "server-mismatch"
               ? "version-mismatch"
@@ -444,6 +602,7 @@ export function createNativeManagement(
           );
         }
       } catch {
+        options.diagnostics?.record("authentication.result", "service-unavailable");
         options.diagnose("authentication-not-established");
       }
     }
@@ -455,6 +614,7 @@ export function createNativeManagement(
       rootIncarnation: binding.session.created,
       location,
       registry,
+      diagnostics: options.diagnostics,
     });
     const adapters = createGuardedAdapters({
       runtime,
@@ -467,6 +627,7 @@ export function createNativeManagement(
       completionTimeoutMs: options.completionTimeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS,
       completionPollMs: options.completionPollMs ?? DEFAULT_COMPLETION_POLL_MS,
       isStopped: () => stopped,
+      diagnostics: options.diagnostics,
     });
     const orchestrator = createPaneOrchestrator({
       paneId: binding.pane.paneId,
@@ -482,22 +643,82 @@ export function createNativeManagement(
       closeDeletedPane: adapters.closeDeletedPane,
       rebalance: adapters.rebalance,
       automaticIdleClose: options.limitedUseOptIn !== true,
+      diagnostics: options.diagnostics,
     });
 
-    const unsubscribe = options.ctx.data.listen(({ details }) => {
+    const subscriptionStartedAt = performance.now();
+    const onEvent = ({ details }: { details: unknown }) => {
       if (stopped) return;
+      const type =
+        typeof details === "object" &&
+        details !== null &&
+        "type" in details &&
+        typeof details.type === "string"
+          ? details.type
+          : "";
+      const received =
+        type === "session.created"
+          ? "session-created"
+          : type === "session.status"
+            ? "session-status"
+            : type === "session.idle" ||
+                type === "session.execution.succeeded" ||
+                type === "session.execution.failed" ||
+                type === "session.execution.interrupted"
+              ? "session-idle"
+              : type === "session.deleted"
+                ? "session-deleted"
+                : type.startsWith("message.") ||
+                    type === "session.execution.started" ||
+                    type === "session.step.started" ||
+                    type === "session.text.started" ||
+                    type === "session.reasoning.started" ||
+                    type === "session.tool.called"
+                  ? "activity"
+                  : "other";
+      options.diagnostics?.record("event.received", received);
       // Only documented, session-scoped 2.3.2 payloads in the Root's own directory pass.
-      const event = normalizeV2Event(details as unknown as V2Event, location.directory);
+      const event = normalizeV2Event(
+        details as unknown as V2Event,
+        location.directory,
+        options.diagnostics,
+      );
       if (!event) return;
+      const sessionId = normalizedSessionId(event);
+      const correlation =
+        sessionId && options.diagnostics
+          ? { childCorrelation: options.diagnostics.correlateChild(sessionId) }
+          : undefined;
       // Concurrent on purpose: the orchestrator's own gates handle interleaving.
-      void orchestrator.handleEvent(event).catch(() => undefined);
+      void orchestrator.handleEvent(event).then(
+        () => options.diagnostics?.record("event.processing", "completed", correlation),
+        () => options.diagnostics?.record("event.processing", "failed", correlation),
+      );
+    };
+    let unsubscribe: () => void;
+    try {
+      unsubscribe = options.ctx.data.listen(onEvent);
+    } catch (error) {
+      options.diagnostics?.record("event.subscription", "failed");
+      options.diagnostics?.record("management.start", "denied");
+      throw error;
+    }
+    options.diagnostics?.record("event.subscription", "started", {
+      elapsedMs: performance.now() - subscriptionStartedAt,
     });
+    options.diagnostics?.record("management.start", "started", {
+      flag: options.limitedUseOptIn === true,
+    });
+    if (successfulActivationDiagnosis) options.diagnose?.(successfulActivationDiagnosis);
 
     return async () => {
       stopped = true;
+      options.diagnostics?.record("management.stop", "started");
       unsubscribe();
+      options.diagnostics?.record("event.subscription", "stopped");
       await orchestrator.dispose();
       adapters.forget();
+      options.diagnostics?.record("management.stop", "completed");
     };
   };
 }

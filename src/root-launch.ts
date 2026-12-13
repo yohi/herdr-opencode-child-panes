@@ -315,7 +315,14 @@ export function createRootLaunchRegistry(owner: Owner) {
         return;
       }
     },
-    async startupAuthority(launchId: string): Promise<StartupAuthority | undefined> {
+    async startupAuthority(
+      launchId: string,
+      environment: Readonly<NodeJS.ProcessEnv> = process.env,
+      diagnosticCorrelation?: {
+        readonly rootCorrelation: number;
+        readonly childCorrelation: number;
+      },
+    ): Promise<StartupAuthority | undefined> {
       const target = await launchEvidence(launchId);
       if (!target || !records.has(launchId) || confirmed.has(launchId)) return;
       const authProfile = profiles.get(launchId);
@@ -325,7 +332,11 @@ export function createRootLaunchRegistry(owner: Owner) {
         const state = startupAuthorities.get(existing);
         return state?.consumed || state?.revoked ? undefined : existing;
       }
-      const command = buildPassiveTargetCommand(target);
+      // The recorded command must match the dispatched one byte-for-byte, so the
+      // env snapshot and diagnostic correlation used at dispatch time are passed
+      // through to this same trusted builder; callers never register command
+      // strings directly.
+      const command = buildPassiveTargetCommand(target, environment, diagnosticCorrelation);
       if (!command) return;
       const capability = Object.freeze({});
       startupAuthorities.set(capability, {
