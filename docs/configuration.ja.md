@@ -6,7 +6,7 @@
 > この文書は [English version](../docs/configuration.md) の日本語訳です。
 > 内容に相違がある場合は、英語版を権威あるものとします。
 
-> **V2は本番利用できる状態ではありません。** このパッケージのNative TUIエントリの評価対象は、Linux上のOpenCode `2.3.2`／Herdr `0.9.4`、同一ホスト・同一OSユーザー・登録済みローカルServiceに限定されます。Candidate Aは`APPROVED`ですが`UNVERIFIED`のため、`HERDR_CHILD_PANES_AUTH_PROFILE`は未設定のままにしてください。TUIエントリを読み込むだけでは管理は有効になりません。
+> **V2は本番利用できる状態ではありません。** 検証済みの基準はLinux上のOpenCode `2.3.2`／Herdr `0.9.4`、同一ホスト・同一OSユーザー・登録済みローカルServiceに限定されます。OpenCode `2.4.2`と`2.5.1`は独立Candidateとして`UNVERIFIED/NOT_APPROVED`であり、Child Attach・Heartbeat・Idle CloseのRuntime受入も未完了です。Candidate Aは`APPROVED`ですが`UNVERIFIED`のため、`HERDR_CHILD_PANES_AUTH_PROFILE`は未設定のままにしてください。TUIエントリを読み込むだけでは管理は有効になりません。
 
 Native TUIのライフサイクル設定は環境変数から読み込まれます。不正な値は例外を投げずに文書化されたデフォルト値へフォールバックします。サーバープラグインエントリは退役しており、これらの設定を使用しません。Loaderの検証範囲、無効化・Rollback、実行時の前提条件については[getting-started.md](getting-started.md)を参照してください。
 
