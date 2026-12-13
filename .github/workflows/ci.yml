@@ -82,10 +82,16 @@ jobs:
       - name: Build plugin
         run: npm run build
 
-  compatibility-242:
-    name: OpenCode 2.4.2 candidate SDK check
+  compatibility-sdk:
+    name: OpenCode ${{ matrix.opencode-version }} candidate SDK check
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        opencode-version: ["2.4.2", "2.5.1"]
+    env:
+      OPENCODE_VERSION: ${{ matrix.opencode-version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,8 +109,21 @@ jobs:
           cp -R src "$scratch/"
           cd "$scratch"
           npm ci --ignore-scripts --no-audit --no-fund
-          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact @opencode/client@2.4.2
-          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --save-dev --save-exact @opencode/plugin@2.4.2 @opencode/theme@2.4.2
+          case "$OPENCODE_VERSION" in
+            2.4.2)
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-exact @opencode/client@2.4.2
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-dev --save-exact @opencode/plugin@2.4.2 @opencode/theme@2.4.2
+              ;;
+            2.5.1)
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-exact @opencode/client@2.5.1
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-dev --save-exact @opencode/plugin@2.5.1 @opencode/theme@2.5.1
+              ;;
+            *)
+              echo "Unsupported OpenCode compatibility version: $OPENCODE_VERSION" >&2
+              exit 1
+              ;;
+          esac
+          npm ci --ignore-scripts --no-audit --no-fund
           npm ls @opencode/client @opencode/plugin @opencode/theme --depth=0
           npm run typecheck
           npm run build

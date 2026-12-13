@@ -48,6 +48,15 @@ unset HERDR_CHILD_PANES_AUTH_PROFILE
 
 This is the safe disabled configuration. Candidate A is catalog-`VERIFIED` but formal host acceptance remains blocked, so do not set `HERDR_CHILD_PANES_AUTH_PROFILE` until host acceptance has been obtained; host acceptance is an operational prerequisite, not a runtime-checked flag. V2 loader installation through npm / `opencode plugin add` has not been verified.
 
+## OpenCode 2.5.1 candidate (not yet enabled)
+
+The separately catalogued `candidate-a-local-service-2.5.1` is
+`UNVERIFIED/NOT_APPROVED` and remains disabled by default. Its SDK compatibility
+check compiles and builds against the published 2.5.1 client, plugin and theme
+packages; this is not runtime acceptance. Do not opt in or transfer approval
+from another OpenCode version. Child Attach, Heartbeat and idle-close runtime
+acceptance remains pending.
+
 ## OpenCode 2.4.2 candidate (not yet enabled)
 
 The separately catalogued `candidate-a-local-service-2.4.2` is

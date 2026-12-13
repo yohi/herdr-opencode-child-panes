@@ -1,6 +1,6 @@
 # herdr-opencode-child-panes
 
-> **Version policy:** package **v1.x** is maintained on the V1 support branch. The v2.x integration is being evaluated only against OpenCode **2.3.2** and Herdr **0.9.4**; broader OpenCode 2.1.4+ compatibility is not established. Product acceptance is incomplete; do not upgrade production installations. See [V2 migration notes](docs/migration-v2.md).
+> **Version policy:** package **v1.x** is maintained on the V1 support branch. The v2.x integration's verified baseline is OpenCode **2.3.2** with Herdr **0.9.4**. Separate **2.4.2** and **2.5.1** candidates remain unverified and unapproved; broader OpenCode 2.1.4+ compatibility is not established. Product acceptance is incomplete; do not upgrade production installations. See [V2 migration notes](docs/migration-v2.md).
 
 [日本語](README.ja.md)
 
