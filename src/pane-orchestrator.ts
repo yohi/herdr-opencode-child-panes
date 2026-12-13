@@ -120,6 +120,8 @@ export interface CreatePaneOrchestratorOptions {
   readonly logger: Logger;
   /** Timer creation for the idle grace period and close-retry backoff. */
   readonly setTimeout?: typeof globalThis.setTimeout;
+  /** Defaults to true; limited-use policy can fail closed on automatic idle pane close. */
+  readonly automaticIdleClose?: boolean;
 }
 
 function isActiveStatus(status: unknown): boolean {
@@ -152,6 +154,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   const registry = options.registry;
   const attachLauncher = options.attachLauncher;
   const logger = options.logger;
+  const automaticIdleClose = options.automaticIdleClose ?? true;
   const setTimeoutFn = options.setTimeout ?? globalThis.setTimeout.bind(globalThis);
   const queue = createAsyncQueue();
   const spawnReservations = new Set<string>();
@@ -723,6 +726,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   }
 
   async function handleSessionIdle(event: Event): Promise<void> {
+    if (!automaticIdleClose) {
+      return;
+    }
     const sessionId = resolveSessionId(event);
     if (!sessionId) {
       return;

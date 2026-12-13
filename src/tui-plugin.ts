@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin/tui";
-import { lookupAuthPolicy } from "./auth-catalog.js";
+import { resolveAuthActivation } from "./auth-catalog.js";
 import type { AuthObservation } from "./auth-profile.js";
 import { parseConfig } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
@@ -55,9 +55,9 @@ export interface TuiDependencies {
 }
 
 /**
- * Pane management exists only for an explicit opt-in to a catalogued profile that is
- * both verified and approved. Anything else leaves the Root as a bare evidence owner,
- * and there is deliberately no fallback to any other attach path.
+ * Pane management exists only for an explicit opt-in to an approved profile or the
+ * fixed 2.5.1 limited-use policy. Anything else leaves the Root as a bare evidence
+ * owner, and there is deliberately no fallback to any other attach path.
  */
 function resolveManagement(
   ctx: Context,
@@ -67,17 +67,28 @@ function resolveManagement(
 ): TuiDependencies["startManagement"] {
   if (deps.startManagement) return deps.startManagement;
   const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
-  const policy = profile ? lookupAuthPolicy(profile) : undefined;
-  if (!profile || policy?.verification !== "VERIFIED" || policy.adoption !== "APPROVED") return;
+  const config = parseConfig(env);
+  const limitedUseSelected =
+    env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
+  const activation = resolveAuthActivation(profile, config.enabled, limitedUseSelected);
+  if (!profile || activation.kind === "denied") return;
+  const limitedUseOptIn = activation.kind === "limited";
   return createNativeManagement({
     ctx,
     herdr,
-    config: parseConfig(env),
+    config,
     profile,
+    limitedUseOptIn,
+    diagnose: (status) => showActivationDiagnostic(ctx, status),
     observation: deps.authObservation ?? createDefaultRootAuthObservation(ctx),
     completionTimeoutMs: deps.completionTimeoutMs,
     completionPollMs: deps.completionPollMs,
   });
+}
+
+function explicitlyEnabled(value: string | undefined): boolean {
+  if (value === undefined || value.trim() !== value) return false;
+  return ["1", "true", "yes"].includes(value.toLowerCase());
 }
 
 interface HerdrEnvironment {
@@ -133,7 +144,22 @@ async function setupRoot(
   deps: TuiDependencies,
 ): Promise<Plugin.Cleanup | undefined> {
   const prerequisites = herdrEnvironment(env);
-  if (!parseConfig(env).enabled || !prerequisites) return;
+  const config = parseConfig(env);
+  if (!prerequisites) {
+    showActivationDiagnostic(ctx, "herdr-environment-missing");
+    return;
+  }
+  if (!config.enabled) {
+    showActivationDiagnostic(ctx, "activation-disabled");
+    return;
+  }
+  const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
+  const limitedUseSelected =
+    env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
+  const activation = resolveAuthActivation(profile, config.enabled, limitedUseSelected);
+  if (activation.kind === "denied") {
+    showActivationDiagnostic(ctx, activation.reason);
+  }
 
   const observe = createRootObserver({
     route: () => ctx.ui.router.current(),
@@ -157,6 +183,7 @@ async function setupRoot(
   let active: ActiveRoot | undefined;
   let closing: ActiveRoot | undefined;
   let orphan: { release(): Promise<boolean> } | undefined;
+  let ownershipDiagnosticSent = false;
   let nextAttempt = 0;
   let disposed = false;
   let running: Promise<void> | undefined;
@@ -199,6 +226,10 @@ async function setupRoot(
     });
     if (failed) nextAttempt = Date.now() + retryMs;
     if (owner && !active) orphan = owner;
+    if (!owner && !active && !ownershipDiagnosticSent) {
+      ownershipDiagnosticSent = true;
+      showActivationDiagnostic(ctx, "ownership-not-established");
+    }
   }
 
   async function step(): Promise<void> {
@@ -248,6 +279,46 @@ async function setupRoot(
     })();
     return disposal;
   };
+}
+
+function showActivationDiagnostic(
+  ctx: Context,
+  status:
+    | "profile-unset"
+    | "profile-invalid"
+    | "activation-disabled"
+    | "limited-use-not-selected"
+    | "unapproved-profile"
+    | "herdr-environment-missing"
+    | "version-mismatch"
+    | "authentication-not-established"
+    | "ownership-not-established"
+    | "management-started"
+    | "limited-management-started",
+): void {
+  const message: Record<typeof status, string> = {
+    "profile-unset": "認証Profileが未設定です。",
+    "profile-invalid": "認証ProfileがCatalogにありません。",
+    "activation-disabled": "Child Pane機能が無効です。",
+    "limited-use-not-selected": "2.5.1限定利用の明示opt-inがありません。",
+    "unapproved-profile": "この認証Profileは承認されていません。",
+    "herdr-environment-missing": "HerdrのRoot環境情報が不足しています。",
+    "version-mismatch": "OpenCode / Herdr / ProtocolのVersionがPolicyと一致しません。",
+    "authentication-not-established": "登録ServiceのCredentialまたは認証を確認できません。",
+    "ownership-not-established": "Root Paneの所有権を確認できません。",
+    "management-started": "Child Pane管理を開始しました。",
+    "limited-management-started": "限定管理を開始しました。自動Idle Closeは無効です。",
+  };
+  try {
+    ctx.ui.toast.show({
+      title: "Herdr Child Panes",
+      message: message[status],
+      variant: "warning",
+      duration: 8_000,
+    });
+  } catch {
+    // Diagnostics must never interfere with OpenCode startup.
+  }
 }
 
 function childPaneContext(env: NodeJS.ProcessEnv): PassiveSessionInput["paneContext"] | undefined {

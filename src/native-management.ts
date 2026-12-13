@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Plugin } from "@opencode/plugin/tui";
 import type { AttachLauncher } from "./attach-launcher.js";
-import type { AuthObservation, AuthRequest } from "./auth-profile.js";
+import { type AuthObservation, type AuthRequest, checkAuthProfile } from "./auth-profile.js";
 import { createChildSessionRegistry } from "./child-session-registry.js";
 import { type ChildSessionRegistry, isTerminalChildParent } from "./child-session.js";
 import type { TypedMutationEvidence, createTypedHerdrClient } from "./herdr-client.js";
@@ -35,6 +35,16 @@ export interface NativeManagementOptions {
   readonly config: HerdrChildPanesConfig;
   /** Catalog id of the explicitly opted-in authentication profile. */
   readonly profile: string;
+  /** Set only for the catalogued 2.5.1 limited-use activation path. */
+  readonly limitedUseOptIn?: boolean;
+  /** Emits fixed, non-secret activation categories to the host UI. */
+  readonly diagnose?: (
+    status:
+      | "version-mismatch"
+      | "authentication-not-established"
+      | "management-started"
+      | "limited-management-started",
+  ) => void;
   /** Non-secret observations the Root can obtain itself; absent means unknown (denied). */
   readonly observation?: () => Promise<Omit<AuthObservation, "server"> | undefined>;
   readonly completionTimeoutMs?: number;
@@ -389,6 +399,7 @@ export function createNativeManagement(
 
     const auth: AuthRequest = {
       profile: options.profile,
+      limitedUseOptIn: options.limitedUseOptIn,
       async observe() {
         const [info, rest] = await Promise.all([
           options.ctx.client.server.info({
@@ -407,6 +418,35 @@ export function createNativeManagement(
         };
       },
     };
+
+    if (options.diagnose) {
+      try {
+        const binding = runtime.owner.getBinding();
+        const decision = checkAuthProfile(
+          options.profile,
+          {
+            pid: binding.server.pid,
+            version: binding.server.version,
+            canonicalUrl: canonicalServerUrl(binding.server.urls[0]) ?? "",
+          },
+          await auth.observe(),
+          { limitedUseOptIn: options.limitedUseOptIn },
+        );
+        if (decision.allowed) {
+          options.diagnose(
+            options.limitedUseOptIn ? "limited-management-started" : "management-started",
+          );
+        } else {
+          options.diagnose(
+            decision.reason === "version-mismatch" || decision.reason === "server-mismatch"
+              ? "version-mismatch"
+              : "authentication-not-established",
+          );
+        }
+      } catch {
+        options.diagnose("authentication-not-established");
+      }
+    }
 
     const registry = createChildSessionRegistry();
     const ownershipResolver = createObservedOwnership({
@@ -441,6 +481,7 @@ export function createNativeManagement(
       rollbackPane: adapters.rollbackPane,
       closeDeletedPane: adapters.closeDeletedPane,
       rebalance: adapters.rebalance,
+      automaticIdleClose: options.limitedUseOptIn !== true,
     });
 
     const unsubscribe = options.ctx.data.listen(({ details }) => {

@@ -78,6 +78,7 @@ interface Fixture {
 interface FixtureOptions {
   readonly registry?: CreateChildSessionRegistryOptions;
   readonly attachEnvironment?: Readonly<Record<string, string>>;
+  readonly automaticIdleClose?: boolean;
 }
 
 function createFixture(
@@ -136,6 +137,7 @@ function createFixture(
     attachLauncher,
     logger,
     rollbackPane,
+    automaticIdleClose: fixtureOptions.automaticIdleClose,
   };
   return {
     orchestrator: createPaneOrchestrator(orchestratorOptions),
@@ -153,6 +155,34 @@ function createFixture(
     error: logger.error as Mock<Logger["error"]>,
   };
 }
+
+describe("limited-use idle close policy", () => {
+  it("keeps the child pane attached when automatic idle close is disabled", async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture({}, { automaticIdleClose: false });
+    await attachChild(fixture);
+
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("attached");
+    expect(fixture.closePane).not.toHaveBeenCalled();
+    expect(fixture.rollbackPane).not.toHaveBeenCalled();
+    await fixture.orchestrator.dispose();
+    vi.useRealTimers();
+  });
+
+  it("still processes confirmed Child deletion when automatic idle close is disabled", async () => {
+    const fixture = createFixture({}, { automaticIdleClose: false });
+    await attachChild(fixture);
+
+    await fixture.orchestrator.handleEvent(deletedEvent(CHILD_ID));
+
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
+    await fixture.orchestrator.dispose();
+  });
+});
 
 async function registerOwnedChild(fixture: Fixture): Promise<void> {
   await fixture.orchestrator.handleEvent(createdEvent(CHILD_ID, PARENT_ID));

@@ -34,8 +34,18 @@ async function main(): Promise<number> {
       (await consumeLauncherTarget(encoded, expected)) !== undefined,
     // Only the kernel-attested image of the authenticated service process may
     // carry the credential; anything else fails the launch closed.
-    resolveExecutable: (server) =>
-      resolveVerifiedChildExecutable({ server, parentEnvironment: process.env }),
+    resolveExecutable: async (server) => {
+      const executable = await resolveVerifiedChildExecutable({
+        server,
+        parentEnvironment: process.env,
+      });
+      if (!executable) {
+        process.stderr.write(
+          "[herdr-child-panes] Child executable attestation failed; launch denied.\n",
+        );
+      }
+      return executable;
+    },
     discover: (version) => Service.discover({ version }),
     inspect: async (endpoint) => {
       const client = OpenCode.make({

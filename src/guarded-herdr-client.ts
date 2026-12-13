@@ -184,7 +184,9 @@ export function createTargetGuardedHerdrClient(deps: {
         version: binding.server.version,
         canonicalUrl: binding.server.urls[0] ?? "",
       };
-      return checkAuthProfile(auth.profile, expected, await auth.observe()).allowed;
+      return checkAuthProfile(auth.profile, expected, await auth.observe(), {
+        limitedUseOptIn: auth.limitedUseOptIn,
+      }).allowed;
     } catch {
       return false;
     }

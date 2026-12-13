@@ -1,6 +1,6 @@
 # Configuration
 
-> **V2 is not production ready.** This package's Native TUI entry is evaluated only against OpenCode `2.3.2` and Herdr `0.9.4` on Linux, on the same host and OS user with a registered local service. Candidate A is `APPROVED` and catalog-`VERIFIED` (2026-12-06 Child-flow evidence) but ships `defaultEnabled: false`; it starts only under explicit opt-in via `HERDR_CHILD_PANES_AUTH_PROFILE` plus matching runtime authentication evidence. Loading the TUI entry does not enable management. Formal host acceptance remains incomplete, so this is not a production configuration.
+> **V2 is not generally production-ready.** OpenCode `2.3.2` remains the only formally catalog-approved profile. OpenCode `2.5.1` has a separate, code-fixed limited-use path for OpenCode `2.5.1`, Herdr `0.9.4`, Protocol `22`, Linux, same host/OS user, and a registered local service. Its catalog state remains `UNVERIFIED` / `NOT_APPROVED`, `defaultEnabled: false`; Runtime acceptance remains `PARTIAL` (Heartbeat continuity and normal idle-close reason are unknown). This is not formal acceptance or unrestricted approval. Automatic idle-pane close is disabled in limited mode. Released package `2.2.0` does not contain this change; use only a later Owner-approved release containing it.
 
 The Native TUI lifecycle settings are read from environment variables. Invalid values fall back to documented defaults instead of throwing. The server-plugin entry is retired and does not use these settings. For loader scope, disable/rollback, and runtime prerequisites, see [getting-started.md](getting-started.md).
 
@@ -21,9 +21,10 @@ If a required value is missing, the Root does not initialize. Passive Child setu
 | --- | --- | --- | --- |
 | `HERDR_CHILD_PANES` | `true` | `true`, `false`, `0`, `1`, `yes`, `no` | Additional master switch. Any value parsed as false disables the Root. Keep `false` for a fail-closed disable; it does not replace leaving the authentication profile unset. |
 | `HERDR_CHILD_PANES_MAX` | `4` | Positive integer | Maximum number of concurrently managed child panes. |
-| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | Positive integer (milliseconds) | Grace period before an idle child pane is closed. |
+| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | Positive integer (milliseconds) | Grace period before an idle child pane is closed under normally approved profiles. Automatic idle close is disabled for 2.5.1 limited use; this value has no effect there. |
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`, `right`, `down` | Parsed for backward compatibility. The fixed child-pane layout always splits right for the first child and down within the right column for additional children, so this value does not affect layout. |
-| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(unset)_ | A catalogued authentication profile id | Native TUI only. **Explicit opt-in** for pane management: the catalog must mark a profile both `VERIFIED` and `APPROVED`, and the runtime must observe matching authentication evidence. Otherwise the Root may hold ownership and answer launch-evidence requests but starts no panes. Candidate A (`candidate-a-local-service`) is `APPROVED` and catalog-`VERIFIED` (2026-12-06) but ships `defaultEnabled: false`, so setting this variable is the only supported way to start it. The credential-carrying Child additionally requires a verified executable spawn target; an unverifiable target denies the launch fail-closed. Formal host acceptance is an additional operational prerequisite, not a runtime-checked flag. There is no fallback to another attach path. |
+| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(unset)_ | A catalogued authentication profile id | Native TUI only. Selects a fixed catalog profile; it cannot approve a profile. For 2.5.1 limited use, set exactly `candidate-a-local-service-2.5.1`. |
+| `HERDR_CHILD_PANES_LIMITED_USE` | _(unset)_ | Exactly `1` | Selects only the fixed 2.5.1 limited-use path when `HERDR_CHILD_PANES=true` (or `1` / `yes`) is also explicitly set. It does not change catalog trust, authentication, ownership, or executable-attestation requirements. Ignored for other profiles. |
 | `HERDR_CHILD_PANES_DEBUG` | `false` | `true`, `false`, `0`, `1`, `yes`, `no` | Enables debug logging when parsed as `true`, `1`, or `yes`. |
 
 ## Fallback behavior
@@ -37,7 +38,7 @@ If a required value is missing, the Root does not initialize. Passive Child setu
 
 - `HERDR_ENV` and `HERDR_PANE_ID` must be provided by Herdr, not by untrusted sources.
 - `HERDR_CHILD_PANES_DEBUG` may emit detailed logs. Do not enable in environments where session IDs or pane contents are sensitive.
-- Candidate A obtains the registered local service credential through the public service API and places it in the passive child TUI's startup environment; it is not sent through Herdr argv, a URL, or a shell command. The catalog records Candidate A as `VERIFIED` (2026-12-06) with `defaultEnabled: false`, so it starts only under the explicit `HERDR_CHILD_PANES_AUTH_PROFILE` opt-in described in the table above. Same-UID exposure of the Child's exec-time environment through Linux `/proc/<pid>/environ` remains an accepted residual risk (R-01): environment-variable deletion suppresses future child-process inheritance only. The historical OpenCode log canary match is accepted with limitations (R-04). An unverifiable executable target denies the Child launch fail-closed. With formal host acceptance still blocked, this is not a production-safe credential boundary.
+- Limited use still requires a fresh registered-service authentication observation, exact OpenCode/Herdr/Protocol match, Root ownership locks and revalidation, target identity checks, one-use replay protection, verified Child executable attestation, and guarded rollback. Unknown or failed checks deny mutations. Same-UID visibility of the Child's exec-time environment through Linux `/proc/<pid>/environ` remains a documented residual credential risk; limited opt-in does not accept or reduce it.
 
 ## Example configuration
 
@@ -46,16 +47,42 @@ export HERDR_CHILD_PANES=false
 unset HERDR_CHILD_PANES_AUTH_PROFILE
 ```
 
-This is the safe disabled configuration. Candidate A is catalog-`VERIFIED` but formal host acceptance remains blocked, so do not set `HERDR_CHILD_PANES_AUTH_PROFILE` until host acceptance has been obtained; host acceptance is an operational prerequisite, not a runtime-checked flag. V2 loader installation through npm / `opencode plugin add` has not been verified.
+This is the safe disabled configuration. To disable limited use, set `HERDR_CHILD_PANES=false`, unset `HERDR_CHILD_PANES_LIMITED_USE`, and unset `HERDR_CHILD_PANES_AUTH_PROFILE`, then restart the Root TUI. Existing Child panes are not closed by rollback; inspect and close only panes whose ownership is independently known. Do not clear an unresolved Recovery Marker or terminate unrelated sessions.
 
-## OpenCode 2.5.1 candidate (not yet enabled)
+## OpenCode 2.5.1 limited-use activation
 
-The separately catalogued `candidate-a-local-service-2.5.1` is
-`UNVERIFIED/NOT_APPROVED` and remains disabled by default. Its SDK compatibility
-check compiles and builds against the published 2.5.1 client, plugin and theme
-packages; this is not runtime acceptance. Do not opt in or transfer approval
-from another OpenCode version. Child Attach, Heartbeat and idle-close runtime
-acceptance remains pending.
+Only a later Owner-approved package release containing this code can use the
+following selection. Released package `2.2.0` is the baseline and does not
+include the limited-use path.
+
+```sh
+export HERDR_CHILD_PANES=true
+export HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1
+export HERDR_CHILD_PANES_LIMITED_USE=1
+```
+
+Load the package's Native TUI export (`./tui`) from the TUI plugin list in
+`cli.json`; do not register the retired server-plugin entry. Herdr must provide
+`HERDR_ENV`, `HERDR_PANE_ID`, and `HERDR_SOCKET_PATH`; an unset `HERDR_SESSION`
+is valid for the default Herdr session. Runtime requirements are OpenCode
+`2.5.1`, Herdr `0.9.4`, Protocol `22`, Linux, same host and OS user, and a
+registered local authenticated service. No other Profile or version is
+accepted by this path.
+
+Child pane creation, attach, status, guarded rollback, and guarded cleanup after
+confirmed session deletion remain available. **Automatic idle close is
+disabled** because normal idle-close runtime acceptance is unknown. Manually
+closing a managed pane is discouraged: external closes are not immediately
+reconciled and may consume capacity until Root state is safely rebuilt.
+The TUI shows non-secret diagnostics for profile selection, missing Herdr
+environment, version/authentication failure, ownership failure, and limited
+management start. A missing toast can also mean the TUI plugin was not loaded;
+the plugin cannot report its own absence.
+
+`UNVERIFIED`, `NOT_APPROVED`, `defaultEnabled: false`, and Runtime `PARTIAL`
+remain unchanged in product policy. This is not formal acceptance or a
+production deployment approval, and does not establish Heartbeat or normal
+idle-close behavior.
 
 ## OpenCode 2.4.2 candidate (not yet enabled)
 

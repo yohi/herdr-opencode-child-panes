@@ -29,13 +29,21 @@
 - 猶予期間満了後に Guard でクローズが確認できると `reopenable` となり、対応する V2 アクティビティで同一セッションを再表示できます。アタッチ・クローズの確認後は、B05 で証明できる右側縦スタックに限定して有界な均等化を試みます。未知・他 Owner の Pane や証明できない形状では Resize を省略します。
 - タイマーはメモリ上にあります。OpenCode が再起動すると、保留中のタイマーは失われます。すでにアタッチされているペインは、セッションが削除されるか再びアイドルになるまで開いたままです。
 
+## OpenCode 2.5.1限定利用
+
+限定利用ではChild生成、Attach、Status表示、Guarded Rollback、Session削除確認後のCleanupを利用できます。Heartbeat継続性と正常Idle Closeの理由・Registry遷移が不明なため、自動Idle Close Timerは開始しません。`HERDR_CHILD_PANES_IDLE_MS`はこの状態では適用されません。
+
+管理中のChild Paneを手動で閉じないでください。外部CloseはすぐにRegistryへ反映されず、`attached`状態と容量予約が残る場合があります。無関係なPaneや代わりのPaneをプラグインがCloseする根拠にはなりません。状態が不明な場合は限定利用を無効にし、残存PaneとRootのRecovery状態を確認してから再起動してください。
+
+TUIはProfile、環境不足、Version・認証、所有権、限定管理の状態を非機密Toastで表示します。Credential、Authorization Header、会話・Storage本文、生のSession IDは表示しません。Toastが表示されない理由にはPlugin未ロードも含まれます。
+
 ## 容量制限
 
 同時に管理する子ペインの最大数は、`HERDR_CHILD_PANES_MAX`（デフォルト `4`）で制御されます。
 
 - 上限を超えた要求は、理由 `capacity_limit` で `ignored` として記録されます。
 - 子セッション自体には影響せず、可視化だけがスキップされます。
-- 容量はライブなペインレイアウトから数えられます。外部で閉じられたペインは容量を解放します。
+- 外部で閉じられたPaneは即時にRegistryへ反映されず、容量を消費し続ける場合があります。
 - ミューテーションは直列化されるため、並行イベントで上限を超過することはありません。
 
 ## リトライと失敗の動作

@@ -37,6 +37,7 @@ let counter = 0;
 async function world(
   options: {
     onRun?: "child" | "none";
+    version?: string;
     failSplit?: boolean;
     heartbeatMs?: number;
     stallAttachSessionRead?: boolean;
@@ -45,6 +46,7 @@ async function world(
   } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), "nm-"));
+  const currentServerInfo = { ...serverInfo, version: options.version ?? serverInfo.version };
   fixture.home = home;
   cleanups.push(() => rm(home, { recursive: true, force: true }));
   const rootId = `nm-root-${process.pid}-${Date.now()}-${counter++}`;
@@ -148,6 +150,7 @@ async function world(
     const navigate = vi.fn((destination: { type: "session"; sessionID: string }) => {
       route = destination;
     });
+    const showToast = vi.fn();
     const dataListeners = new Set<Listener>();
     const ctx = {
       options: {},
@@ -156,7 +159,7 @@ async function world(
         server: {
           info: async (requestOptions?: { signal?: AbortSignal }) => {
             serverInfoRequests.push(requestOptions);
-            return serverInfo;
+            return currentServerInfo;
           },
         },
         session: {
@@ -195,11 +198,12 @@ async function world(
         },
       },
       storage,
-      ui: { router: { current: () => route, navigate } },
+      ui: { router: { current: () => route, navigate }, toast: { show: showToast } },
     } as unknown as Plugin.Context;
     return {
       ctx,
       navigate,
+      showToast,
       dataListeners,
       setRoute(next: Route) {
         route = next;
@@ -326,7 +330,7 @@ async function world(
     HERDR_PANE_ID: "root",
     HERDR_SESSION: "fixture",
     HERDR_SOCKET_PATH: "/tmp/herdr-test.sock",
-    HERDR_CHILD_PANES_AUTH_PROFILE: "fixture-approved",
+    HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service",
     HERDR_CHILD_PANES_IDLE_MS: "150",
     HERDR_CHILD_PANES_MAX: "2",
   } as Record<string, string>;
@@ -793,7 +797,7 @@ describe("Native management opt-in and profile gating", () => {
 
   it("starts native management for the verified and Owner-approved Candidate A profile", async () => {
     const w = await world();
-    await w.startRoot(
+    const { root } = await w.startRoot(
       { authObservation: fixtureObservation },
       { HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service" },
     );
@@ -806,6 +810,46 @@ describe("Native management opt-in and profile gating", () => {
     await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), {
       timeout: 3_000,
     });
+  });
+
+  it("keeps the 2.5.1 candidate inactive without explicit limited-use selection", async () => {
+    const w = await world({ version: "2.5.1" });
+    await w.startRoot({}, { HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1" });
+    await settle(150);
+    expect(w.listeners.size).toBe(0);
+  });
+
+  it("starts 2.5.1 management only under the exact limited-use opt-in", async () => {
+    const w = await world({ version: "2.5.1" });
+    const { root } = await w.startRoot(
+      {},
+      {
+        HERDR_CHILD_PANES: "true",
+        HERDR_CHILD_PANES_LIMITED_USE: "1",
+        HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
+      },
+    );
+    await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+
+    expect(root.showToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "限定管理を開始しました。自動Idle Closeは無効です。",
+      }),
+    );
+  });
+
+  it("does not start limited management when the explicit feature switch is false", async () => {
+    const w = await world({ version: "2.5.1" });
+    await w.startRoot(
+      {},
+      {
+        HERDR_CHILD_PANES: "false",
+        HERDR_CHILD_PANES_LIMITED_USE: "1",
+        HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
+      },
+    );
+    await settle(150);
+    expect(w.listeners.size).toBe(0);
   });
 
   it("still denies every mutation when an approved profile's observation is unknown", async () => {

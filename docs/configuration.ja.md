@@ -6,7 +6,7 @@
 > この文書は [English version](../docs/configuration.md) の日本語訳です。
 > 内容に相違がある場合は、英語版を権威あるものとします。
 
-> **V2は本番利用できる状態ではありません。** 検証済みの基準はLinux上のOpenCode `2.3.2`／Herdr `0.9.4`、同一ホスト・同一OSユーザー・登録済みローカルServiceに限定されます。OpenCode `2.4.2`と`2.5.1`は独立Candidateとして`UNVERIFIED/NOT_APPROVED`であり、Child Attach・Heartbeat・Idle CloseのRuntime受入も未完了です。Candidate Aは`APPROVED`ですが`UNVERIFIED`のため、`HERDR_CHILD_PANES_AUTH_PROFILE`は未設定のままにしてください。TUIエントリを読み込むだけでは管理は有効になりません。
+> **V2は一般的な本番利用を承認されていません。** 正式にCatalog承認されたProfileはOpenCode `2.3.2`のみです。OpenCode `2.5.1`にはHerdr `0.9.4`、Protocol `22`、Linux、同一ホスト・同一OSユーザー、登録済みローカルServiceに限定した別個の限定利用経路があります。Catalog状態は`UNVERIFIED/NOT_APPROVED`、`defaultEnabled: false`のままで、Runtime受入は`PARTIAL`です。Heartbeat継続性と正常Idle Close理由は不明なため、限定利用では自動Idle Closeを無効にします。リリース済み`2.2.0`にはこの変更は含まれません。
 
 Native TUIのライフサイクル設定は環境変数から読み込まれます。不正な値は例外を投げずに文書化されたデフォルト値へフォールバックします。サーバープラグインエントリは退役しており、これらの設定を使用しません。Loaderの検証範囲、無効化・Rollback、実行時の前提条件については[getting-started.md](getting-started.md)を参照してください。
 
@@ -27,9 +27,10 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 | --- | --- | --- | --- |
 | `HERDR_CHILD_PANES` | `true` | `true`、`false`、`0`、`1`、`yes`、`no` | 追加のマスタースイッチです。falseとパースされる値でRootを無効化します。Fail-closedで無効にするには`false`にしますが、認証Profileを未設定にする代わりにはなりません。 |
 | `HERDR_CHILD_PANES_MAX` | `4` | 正の整数 | 同時に管理する子ペインの最大数。 |
-| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | 正の整数（ミリ秒） | アイドルな子ペインを閉じるまでの猶予期間。 |
+| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | 正の整数（ミリ秒） | 通常Profileでアイドルな子ペインを閉じるまでの猶予期間。2.5.1限定利用では自動Idle Closeが無効なため適用されません。 |
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`、`right`、`down` | 後方互換性のためにパースされます。固定レイアウトでは最初の子を右方向に、追加の子を右カラム内で下方向に分割するため、この値はレイアウトに影響しません。 |
-| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(未設定)_ | カタログに登録された認証Profile ID | Native TUI専用の明示的Opt-inです。カタログで`VERIFIED`と`APPROVED`の両方が設定され、実行時にも一致する認証証拠が必要です。それ以外ではRootはOwnerを保持しLaunch Evidence要求に応答する場合がありますが、ペイン管理は開始しません。Candidate A（`candidate-a-local-service`）はOwner承認済みですが技術検証は`UNVERIFIED`のため、設定しても現在は有効になりません。正式なホスト受入は運用上必要ですが、実行時に確認されるフラグではありません。別のAttach経路へのFallbackはありません。 |
+| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(未設定)_ | カタログに登録された認証Profile ID | Native TUI専用です。固定CatalogのProfileを選択し、Profileを承認する機能ではありません。2.5.1限定利用では`candidate-a-local-service-2.5.1`を指定します。 |
+| `HERDR_CHILD_PANES_LIMITED_USE` | _(未設定)_ | `1`のみ | `HERDR_CHILD_PANES=true`も明示された場合に限り、固定2.5.1限定利用を選択します。Catalog状態、認証、所有権、Executable Attestationは変更しません。他のProfileでは無視します。 |
 | `HERDR_CHILD_PANES_DEBUG` | `false` | `true`、`false`、`0`、`1`、`yes`、`no` | `true`、`1`、`yes` とパースされるとデバッグログを有効化します。 |
 
 ## フォールバック動作
@@ -42,8 +43,8 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 ## セキュリティへの影響
 
 - `HERDR_ENV` と `HERDR_PANE_ID` は、信頼できないソースではなく Herdr によって提供されなければなりません。
-- `HERDR_CHILD_PANES_DEBUG` を有効にすると詳細なログが出力される可能性があります。セッション ID やペイン内容が機密性を持つ環境では有効化しないでください。
-- Candidate Aは公開Service APIから登録済みローカルサービスの認証情報を取得し、Passive Child TUIの起動環境に渡します。Herdrのargv、URL、Shell commandには渡しません。直近の隔離実証では、実行中環境から削除した後もLinux `/proc/<pid>/environ` でDummy値が確認され、過去のOpenCode log canary一致も未解決です。そのためCandidate Aは技術的に未検証で無効のままです。本番安全な認証境界とは主張しません。
+- 限定利用でも登録済みServiceの新鮮な認証証拠、正確なVersion一致、Root所有権再検証、対象Identity確認、Replay Protection、Child Executable Attestation、Guarded Rollbackを引き続き要求します。確認不能や失敗時はMutationを拒否します。
+- Child実行環境がLinux `/proc/<pid>/environ`で同一OSユーザーから見える残余Credentialリスクは残ります。限定Opt-inによって承認や低減はされません。
 
 ## 設定例
 
@@ -52,4 +53,20 @@ export HERDR_CHILD_PANES=false
 unset HERDR_CHILD_PANES_AUTH_PROFILE
 ```
 
-これは安全に無効化する設定例です。Candidate Aの技術検証が完了し、正式なホスト受入が得られるまで、`HERDR_CHILD_PANES_AUTH_PROFILE`を設定しないでください。ホスト受入は運用上の前提条件であり、実行時に確認されるフラグではありません。npm／`opencode plugin add`によるV2 Loaderのインストールは未検証です。
+これは無効化する安全な設定例です。限定利用を停止するには、`HERDR_CHILD_PANES=false`にして、`HERDR_CHILD_PANES_LIMITED_USE`と`HERDR_CHILD_PANES_AUTH_PROFILE`を未設定にし、Root TUIを再起動します。Rollbackでは既存Child Paneを閉じません。所有権が独立して確認できるPane以外は手動で閉じないでください。未解決Recovery Markerを削除せず、無関係なSessionを終了しないでください。
+
+## OpenCode 2.5.1限定利用
+
+この経路を含む将来のOwner承認済みPlugin Releaseでのみ使用できます。リリース済み`2.2.0`には含まれません。
+
+```sh
+export HERDR_CHILD_PANES=true
+export HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1
+export HERDR_CHILD_PANES_LIMITED_USE=1
+```
+
+TUIの`cli.json`にある`plugins`一覧でPackageのNative TUI Export (`./tui`)を登録します。退役済みServer Pluginには登録しないでください。Herdrは`HERDR_ENV`、`HERDR_PANE_ID`、`HERDR_SOCKET_PATH`を設定します。デフォルトSessionでは`HERDR_SESSION`が未設定でも正常です。対応条件はOpenCode `2.5.1`、Herdr `0.9.4`、Protocol `22`、Linux、同一ホスト・同一OSユーザー、認証済み登録ローカルServiceです。
+
+Child Pane生成、Attach、Status表示、Guarded Rollback、Session削除確認後のGuarded Closeは利用できます。Heartbeatと正常Idle Closeの受入が未確定なため、自動Idle Closeは無効です。手動CloseはRegistryとPane数の不整合を招くため避けてください。TUIはProfile、Herdr環境、Version・認証、所有権、限定管理開始を非機密Toastで通知します。Toastがない場合はPlugin自体が未ロードの可能性もあります。
+
+`UNVERIFIED`、`NOT_APPROVED`、`defaultEnabled: false`、Runtime `PARTIAL`は維持されています。正式受入や本番配備の承認ではありません。

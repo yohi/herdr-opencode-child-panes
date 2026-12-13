@@ -32,6 +32,14 @@ A child pane is closed after it has been idle for `HERDR_CHILD_PANES_IDLE_MS` mi
 - When the grace period expires, a successful guarded close makes the session `reopenable`. The OpenCode child session is not deleted or interrupted. After confirmed attach or close, bounded rebalancing is attempted only for a proven managed right-column layout (B05); unknown or foreign panes and unproven geometry skip resize.
 - The timer lives in memory. If OpenCode restarts, pending timers are lost. Already-attached panes remain open until the session is deleted or becomes idle again.
 
+## OpenCode 2.5.1 limited use
+
+The fixed 2.5.1 limited-use profile keeps Child creation, attach, status, guarded rollback, and confirmed-deletion cleanup. It does not arm automatic idle-close timers because independent Heartbeat continuity and normal idle-close reason/registry transition remain unknown. `HERDR_CHILD_PANES_IDLE_MS` therefore has no effect in this mode.
+
+Avoid manually closing an attached Child pane while its Root manager is active. External closes are not immediately reconciled; the registry may retain the `attached` state and capacity reservation. This does not authorize the plugin to close a replacement or unrelated pane. If state becomes uncertain, disable limited use and restart only after checking the surviving panes and Root recovery state.
+
+The TUI emits fixed, non-secret activation toasts for profile, environment, version/authentication, ownership, and limited-management states. It does not show credential values, authorization headers, conversation/storage contents, or raw session IDs. Absence of a toast cannot distinguish an unloaded plugin from a host that suppresses toast display.
+
 ## Reopen after idle close
 
 - Idle cleanup closes only the managed pane; the same OpenCode child session can later resume work.
@@ -78,9 +86,11 @@ The maximum number of concurrently managed child panes is controlled by `HERDR_C
 | Symptom | Check |
 | --- | --- |
 | No panes appear | `HERDR_ENV` and `HERDR_PANE_ID` are present; `HERDR_CHILD_PANES` is not disabled. |
+| 2.5.1 remains inactive | Use the exact `candidate-a-local-service-2.5.1` Profile and set both `HERDR_CHILD_PANES=true` and `HERDR_CHILD_PANES_LIMITED_USE=1`; inspect the startup toast. |
 | Pane opens but stays blank | `opencode` is on the `PATH` in the new pane; the OpenCode server is reachable. |
 | Too many panes | `HERDR_CHILD_PANES_MAX` value and active registered sessions with pane IDs. |
 | Idle panes stay open | `HERDR_CHILD_PANES_IDLE_MS`; whether active status keeps resetting the timer. |
+| 2.5.1 idle pane stays open | Expected in limited use: automatic idle close is disabled. |
 | A closed idle pane does not reopen | Supported V2 activity arrived; capacity was available; session was not deleted; ownership and attach evidence remained valid. |
 | Attach logs show no server details | Expected: credentials and query strings are intentionally removed. |
 | Panes closed externally confuse the plugin | Restart OpenCode to rebuild layout state for new children. |

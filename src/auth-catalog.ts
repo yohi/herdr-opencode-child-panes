@@ -9,14 +9,52 @@ export interface AuthPolicy {
   readonly protocolVersion: number;
   readonly credentialRequired: boolean;
   readonly defaultEnabled?: boolean;
+  /** Allows only the explicit owner-selected limited-use path while acceptance is pending. */
+  readonly limitedUse?: boolean;
   readonly evidence: string;
 }
 
 type UnapprovedCandidateVersion = "2.4.2" | "2.5.1";
 
+export type AuthActivation =
+  | { readonly kind: "approved" }
+  | { readonly kind: "limited" }
+  | {
+      readonly kind: "denied";
+      readonly reason:
+        | "profile-unset"
+        | "profile-invalid"
+        | "activation-disabled"
+        | "limited-use-not-selected"
+        | "unapproved-profile";
+    };
+
+/** Resolves only fixed catalog policy; environment values are selections, never trust claims. */
+export function resolveAuthActivation(
+  id: unknown,
+  enabled: boolean,
+  limitedUseSelected: boolean,
+): AuthActivation {
+  if (typeof id !== "string" || id.trim() === "") {
+    return { kind: "denied", reason: "profile-unset" };
+  }
+  const policy = lookupAuthPolicy(id);
+  if (!policy) return { kind: "denied", reason: "profile-invalid" };
+  if (!enabled) return { kind: "denied", reason: "activation-disabled" };
+  if (policy.verification === "VERIFIED" && policy.adoption === "APPROVED")
+    return { kind: "approved" };
+  if (id === "candidate-a-local-service-2.5.1" && policy.limitedUse === true) {
+    return limitedUseSelected
+      ? { kind: "limited" }
+      : { kind: "denied", reason: "limited-use-not-selected" };
+  }
+  return { kind: "denied", reason: "unapproved-profile" };
+}
+
 function unapprovedCandidatePolicy(
   opencodeVersion: UnapprovedCandidateVersion,
   evidence: string,
+  limitedUse = false,
 ): AuthPolicy {
   return Object.freeze({
     verification: "UNVERIFIED",
@@ -26,6 +64,7 @@ function unapprovedCandidatePolicy(
     protocolVersion: 22,
     credentialRequired: true,
     defaultEnabled: false,
+    ...(limitedUse ? { limitedUse: true } : {}),
     evidence,
   });
 }
@@ -49,6 +88,7 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
   "candidate-a-local-service-2.5.1": unapprovedCandidatePolicy(
     "2.5.1",
     "2.5.1-runtime-acceptance-pending",
+    true,
   ),
   "socket-password": Object.freeze({
     verification: "REJECTED",
