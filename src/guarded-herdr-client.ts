@@ -340,7 +340,11 @@ export function createTargetGuardedHerdrClient(deps: {
       // synchronously so a later mutation cannot change the matched target or
       // the dispatched content.
       const captured = structuredClone(input);
-      const capturedAuth = auth && { profile: auth.profile, observe: auth.observe };
+      const capturedAuth = auth && {
+        profile: auth.profile,
+        observe: auth.observe,
+        limitedUseOptIn: auth.limitedUseOptIn,
+      };
       if (stopping || !deps.owner.reserveRequest())
         return Promise.resolve({ status: "rejected", reason: "stopping" });
       const request = queue
