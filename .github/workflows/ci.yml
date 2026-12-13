@@ -109,8 +109,21 @@ jobs:
           cp -R src "$scratch/"
           cd "$scratch"
           npm ci --ignore-scripts --no-audit --no-fund
-          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --save-exact "@opencode/client@$OPENCODE_VERSION"
-          npm install --ignore-scripts --no-audit --no-fund --package-lock=false --save-dev --save-exact "@opencode/plugin@$OPENCODE_VERSION" "@opencode/theme@$OPENCODE_VERSION"
+          case "$OPENCODE_VERSION" in
+            2.4.2)
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-exact @opencode/client@2.4.2
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-dev --save-exact @opencode/plugin@2.4.2 @opencode/theme@2.4.2
+              ;;
+            2.5.1)
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-exact @opencode/client@2.5.1
+              npm install --ignore-scripts --no-audit --no-fund --package-lock-only --save-dev --save-exact @opencode/plugin@2.5.1 @opencode/theme@2.5.1
+              ;;
+            *)
+              echo "Unsupported OpenCode compatibility version: $OPENCODE_VERSION" >&2
+              exit 1
+              ;;
+          esac
+          npm ci --ignore-scripts --no-audit --no-fund
           npm ls @opencode/client @opencode/plugin @opencode/theme --depth=0
           npm run typecheck
           npm run build

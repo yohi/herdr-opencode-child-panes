@@ -29,8 +29,13 @@ describe("Candidate A authentication policy", () => {
       verification: "UNVERIFIED",
       adoption: "NOT_APPROVED",
       opencodeVersion: "2.4.2",
+      herdrVersion: "0.9.4",
+      protocolVersion: 22,
+      credentialRequired: true,
       defaultEnabled: false,
+      evidence: "2.4.2-host-child-flow-not-run",
     });
+    expect(Object.isFrozen(lookupAuthPolicy("candidate-a-local-service-2.4.2"))).toBe(true);
     expect(checkAuthProfile("candidate-a-local-service", server, observation).allowed).toBe(false);
     expect(checkAuthProfile("candidate-a-local-service-2.4.2", server, observation).allowed).toBe(
       false,
@@ -54,7 +59,12 @@ describe("Candidate A authentication policy", () => {
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
+      evidence: "2.5.1-runtime-acceptance-pending",
     });
+    expect(Object.isFrozen(lookupAuthPolicy("candidate-a-local-service-2.5.1"))).toBe(true);
+    expect(lookupAuthPolicy("candidate-a-local-service-2.4.2")).not.toBe(
+      lookupAuthPolicy("candidate-a-local-service-2.5.1"),
+    );
     expect(checkAuthProfile("candidate-a-local-service-2.5.1", server, observation).allowed).toBe(
       false,
     );
