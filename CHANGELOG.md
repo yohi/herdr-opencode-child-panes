@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.2.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.1.0...v2.2.0) (2026-12-13)
+
+
+### Features
+
+* OpenCode 2.5.1 Candidate検証を追加 ([7b59958](https://github.com/yohi/herdr-opencode-child-panes/commit/7b59958d5b490fae3cdca2b5a5ce098ab2369c76))
+* OpenCode 2.5.1 Candidate検証を追加 ([66e5760](https://github.com/yohi/herdr-opencode-child-panes/commit/66e57602e101105a1a69f0ff9671293994ce7c90))
+* prepare guarded OpenCode 2.4.2 compatibility candidate and host probe ([e37d1f6](https://github.com/yohi/herdr-opencode-child-panes/commit/e37d1f668442726ba4a4796a8c03a74d9b657907))
+* prepare OpenCode 2.4.2 compatibility without weakening authentication ([e627d8e](https://github.com/yohi/herdr-opencode-child-panes/commit/e627d8e0a403cdd126a6a546f86d3ead343f93fb))
+
+
+### Bug Fixes
+
+* CI依存固定とCandidateポリシー重複を是正 ([05e004c](https://github.com/yohi/herdr-opencode-child-panes/commit/05e004cc2f1f179577de466c168687c7734a7675))
+* recognize Herdr default session without synthesizing environment identity ([2f891b2](https://github.com/yohi/herdr-opencode-child-panes/commit/2f891b24d3f6906376c2dfab4940e84cd5c3898f))
+* 子Paneへランタイム環境を限定伝搬 ([1b3367a](https://github.com/yohi/herdr-opencode-child-panes/commit/1b3367a6c4cf05ff8767b7487d9f771b7d08a87b))
+
 ## [2.1.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.0.0...v2.1.0) (2026-12-06)
 
 
