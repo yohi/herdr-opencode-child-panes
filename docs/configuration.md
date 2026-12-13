@@ -25,7 +25,7 @@ If a required value is missing, the Root does not initialize. Passive Child setu
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`, `right`, `down` | Parsed for backward compatibility. The fixed child-pane layout always splits right for the first child and down within the right column for additional children, so this value does not affect layout. |
 | `HERDR_CHILD_PANES_AUTH_PROFILE` | _(unset)_ | A catalogued authentication profile id | Native TUI only. Selects a fixed catalog profile; it cannot approve a profile. For 2.5.1 limited use, set exactly `candidate-a-local-service-2.5.1`. |
 | `HERDR_CHILD_PANES_LIMITED_USE` | _(unset)_ | Exactly `1` | Selects only the fixed 2.5.1 limited-use path when `HERDR_CHILD_PANES=true` (or `1` / `yes`) is also explicitly set. It does not change catalog trust, authentication, ownership, or executable-attestation requirements. Ignored for other profiles. |
-| `HERDR_CHILD_PANES_DEBUG` | `false` | `true`, `false`, `0`, `1`, `yes`, `no` | Enables debug logging when parsed as `true`, `1`, or `yes`. |
+| `HERDR_CHILD_PANES_DEBUG` | `false` | `true`, `false`, `0`, `1`, `yes`, `no` | Enables fixed-category runtime diagnostics only when the value is exactly `true`, `1`, or `yes` (case-insensitive, without surrounding whitespace). |
 
 ## Fallback behavior
 
@@ -37,7 +37,9 @@ If a required value is missing, the Root does not initialize. Passive Child setu
 ## Security implications
 
 - `HERDR_ENV` and `HERDR_PANE_ID` must be provided by Herdr, not by untrusted sources.
-- `HERDR_CHILD_PANES_DEBUG` may emit detailed logs. Do not enable in environments where session IDs or pane contents are sensitive.
+- Runtime diagnostics are written only when `HERDR_CHILD_PANES_DEBUG` is explicitly enabled. They contain fixed event/outcome categories, numeric temporary correlation values, elapsed times, counts, and boolean flags; they do not contain credentials, session/pane IDs, conversation or tool content, arbitrary payloads, or exception messages. TUI stdout/stderr is not used for these diagnostics.
+- The JSONL file is `$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`. The directory is created with mode `0700`, the file with mode `0600`; writes are skipped if ownership, permissions, file type, or symlink checks fail. Appends stop at 1 MiB. To resume logging, remove the file and restart the TUI. These local files are accessible to the same OS user and consume local disk space.
+- To remove only the diagnostic log, run `rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl"`. Do not remove the parent ownership/recovery state directory as a diagnostic cleanup step.
 - Limited use still requires a fresh registered-service authentication observation, exact OpenCode/Herdr/Protocol match, Root ownership locks and revalidation, target identity checks, one-use replay protection, verified Child executable attestation, and guarded rollback. Unknown or failed checks deny mutations. Same-UID visibility of the Child's exec-time environment through Linux `/proc/<pid>/environ` remains a documented residual credential risk; limited opt-in does not accept or reduce it.
 
 ## Example configuration

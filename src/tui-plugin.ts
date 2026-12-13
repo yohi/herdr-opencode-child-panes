@@ -20,6 +20,12 @@ import { createDefaultRootAuthObservation } from "./root-auth-observation.js";
 import { createRootEvidenceProvider, startRootEvidenceResponder } from "./root-evidence.js";
 import { createRootObserver } from "./root-observer.js";
 import { type RootRuntime, type RootRuntimeController, createRootRuntime } from "./root-runtime.js";
+import {
+  DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_ROOT_CORRELATION_ENV,
+  type RuntimeDiagnostics,
+  createRuntimeDiagnostics,
+} from "./runtime-diagnostics.js";
 
 type Context = Plugin.Context;
 type Passive = ReturnType<typeof createPassiveManagement>;
@@ -33,6 +39,7 @@ const DEFAULT_RETRY_MS = 5_000;
 export interface TuiDependencies {
   readonly env?: NodeJS.ProcessEnv;
   readonly herdr?: TypedClient;
+  readonly diagnostics?: RuntimeDiagnostics;
   /** Root supervision interval: owner revalidation and (re)acquisition. */
   readonly pollMs?: number;
   /** Evidence/status pulse interval; the 5 s pulse TTL bounds staleness. */
@@ -80,6 +87,7 @@ function resolveManagement(
     profile,
     limitedUseOptIn,
     diagnose: (status) => showActivationDiagnostic(ctx, status),
+    diagnostics: deps.diagnostics,
     observation: deps.authObservation ?? createDefaultRootAuthObservation(ctx),
     completionTimeoutMs: deps.completionTimeoutMs,
     completionPollMs: deps.completionPollMs,
@@ -89,6 +97,12 @@ function resolveManagement(
 function explicitlyEnabled(value: string | undefined): boolean {
   if (value === undefined || value.trim() !== value) return false;
   return ["1", "true", "yes"].includes(value.toLowerCase());
+}
+
+function diagnosticCorrelation(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[1-9]\d{0,15}$/.test(value)) return;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
 interface HerdrEnvironment {
@@ -117,13 +131,25 @@ export async function setupTui(
   ctx: Context,
   deps: TuiDependencies = {},
 ): Promise<Plugin.Cleanup | undefined> {
+  let diagnostics = deps.diagnostics;
   try {
     const env = deps.env ?? process.env;
+    diagnostics ??= createRuntimeDiagnostics({
+      enabled: explicitlyEnabled(env.HERDR_CHILD_PANES_DEBUG),
+      rootCorrelation: diagnosticCorrelation(env[DIAGNOSTIC_ROOT_CORRELATION_ENV]),
+      childCorrelation: diagnosticCorrelation(env[DIAGNOSTIC_CHILD_CORRELATION_ENV]),
+    });
+    diagnostics.record("activation.setup", "started");
     const passive = createPassiveManagement(env);
     const herdr = deps.herdr ?? createTypedHerdrClient();
-    if (passive.passive) return await setupPassiveChild(ctx, env, passive, herdr, deps);
-    return await setupRoot(ctx, env, passive, herdr, deps);
+    if (passive.passive) {
+      diagnostics.record("activation.setup", "passive");
+      return await setupPassiveChild(ctx, env, passive, herdr, { ...deps, diagnostics });
+    }
+    diagnostics.record("activation.setup", "root");
+    return await setupRoot(ctx, env, passive, herdr, { ...deps, diagnostics });
   } catch {
+    diagnostics?.record("activation.setup", "failed");
     // A failed setup must never disturb OpenCode; nothing is left half-started.
     return;
   }
@@ -145,10 +171,13 @@ async function setupRoot(
 ): Promise<Plugin.Cleanup | undefined> {
   const prerequisites = herdrEnvironment(env);
   const config = parseConfig(env);
+  const diagnostics = deps.diagnostics;
   if (!prerequisites) {
+    diagnostics?.record("activation.setup", "missing-herdr-environment");
     showActivationDiagnostic(ctx, "herdr-environment-missing");
     return;
   }
+  diagnostics?.record("activation.decision", config.enabled ? "enabled" : "disabled");
   if (!config.enabled) {
     showActivationDiagnostic(ctx, "activation-disabled");
     return;
@@ -157,6 +186,11 @@ async function setupRoot(
   const limitedUseSelected =
     env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
   const activation = resolveAuthActivation(profile, config.enabled, limitedUseSelected);
+  diagnostics?.record(
+    "activation.decision",
+    activation.kind === "denied" ? activation.reason : activation.kind,
+    { flag: profile !== undefined },
+  );
   if (activation.kind === "denied") {
     showActivationDiagnostic(ctx, activation.reason);
   }
@@ -175,6 +209,7 @@ async function setupRoot(
       return pane.status === "found" ? pane.pane : null;
     },
     context: { ...prerequisites, passive: false },
+    diagnostics,
   });
   const startManagement = resolveManagement(ctx, env, herdr, deps);
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
@@ -203,7 +238,7 @@ async function setupRoot(
 
   async function attempt(): Promise<void> {
     let failed = false;
-    const owner = await passive.start({ observe }, async (acquired) => {
+    const owner = await passive.start({ observe, diagnostics }, async (acquired) => {
       const controller = createRootRuntime({ owner: acquired, host: ctx, herdr, heartbeatMs });
       const responder = await startRootEvidenceResponder({
         owner: acquired,
@@ -216,6 +251,7 @@ async function setupRoot(
       }
       try {
         const management = await startManagement?.(controller.runtime);
+        diagnostics?.record("ownership.guard", "owner-acquired");
         active = { owner: acquired, controller, responder, management };
       } catch (error) {
         failed = true;
@@ -339,6 +375,7 @@ async function setupPassiveChild(
   herdr: TypedClient,
   deps: TuiDependencies,
 ): Promise<Plugin.Cleanup | undefined> {
+  const diagnostics = deps.diagnostics;
   // Whatever happens below, this instance never acquires an owner or starts management.
   // Only the exact marker the launcher sets may attach; any other value is inert.
   if (env.HERDR_CHILD_PANES_PASSIVE !== "1") return;
@@ -373,6 +410,8 @@ async function setupPassiveChild(
     paneContext,
     paneClient: herdr,
   };
+  const correlation = diagnostics?.correlateChild(target.child.sessionId);
+  const diagnosticMetadata = correlation === undefined ? {} : { childCorrelation: correlation };
   // The initial attach needs the live Root and the storage pulse to agree. Enduring
   // status afterwards relies on the pulse alone, as the live evidence expires with the launch TTL.
   const attachInput: PassiveSessionInput = {
@@ -393,6 +432,11 @@ async function setupPassiveChild(
 
   const run = async () => {
     const result = await showExistingPassiveSession(attachInput);
+    diagnostics?.record(
+      "attach.result",
+      result.status === "attached" ? "passive-attached" : "passive-rejected",
+      diagnosticMetadata,
+    );
     if (disposed || result.status !== "attached") return;
     // The authenticated client has now verified and navigated to the Root-issued
     // existing session. Scrub only this process's future subprocess environment.
@@ -429,7 +473,9 @@ async function setupPassiveChild(
     if ((firstPulse !== "active" && firstPulse !== "route-only") || disposed) return;
     timer = setInterval(() => void beat(), deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
   };
-  running = run().catch(() => undefined);
+  running = run().catch(() => {
+    diagnostics?.record("event.processing", "failed", diagnosticMetadata);
+  });
 
   let disposal: Promise<void> | undefined;
   return () => {

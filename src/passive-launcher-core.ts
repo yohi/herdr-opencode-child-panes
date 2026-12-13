@@ -6,6 +6,10 @@ import {
   decodePassiveTarget,
   encodePassiveTarget,
 } from "./passive-target.js";
+import {
+  DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_ROOT_CORRELATION_ENV,
+} from "./runtime-diagnostics.js";
 import { canonicalServerUrl } from "./server-url.js";
 
 export interface DiscoveredServiceEndpoint {
@@ -70,6 +74,9 @@ const CHILD_ENV_KEYS = [
   "XDG_STATE_HOME",
   "XDG_CACHE_HOME",
   "XDG_RUNTIME_DIR",
+  "HERDR_CHILD_PANES_DEBUG",
+  DIAGNOSTIC_ROOT_CORRELATION_ENV,
+  DIAGNOSTIC_CHILD_CORRELATION_ENV,
   "HERDR_ENV",
   "HERDR_PANE_ID",
   "HERDR_SESSION",

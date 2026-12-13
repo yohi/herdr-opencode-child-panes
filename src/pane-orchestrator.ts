@@ -8,6 +8,7 @@ import {
 import { resolveSessionId } from "./event-resolver.js";
 import type { Logger } from "./logger.js";
 import type { ChildOwnershipResolver } from "./ownership-resolver.js";
+import type { RuntimeDiagnostics } from "./runtime-diagnostics.js";
 import { sessionCreatedPropertiesSchema, sessionStatusPropertiesSchema } from "./schemas.js";
 import type {
   HerdrChildPanesConfig,
@@ -122,6 +123,7 @@ export interface CreatePaneOrchestratorOptions {
   readonly setTimeout?: typeof globalThis.setTimeout;
   /** Defaults to true; limited-use policy can fail closed on automatic idle pane close. */
   readonly automaticIdleClose?: boolean;
+  readonly diagnostics?: RuntimeDiagnostics;
 }
 
 function isActiveStatus(status: unknown): boolean {
@@ -155,6 +157,10 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   const attachLauncher = options.attachLauncher;
   const logger = options.logger;
   const automaticIdleClose = options.automaticIdleClose ?? true;
+  const diagnostics = options.diagnostics;
+  const childCorrelation = (sessionId: string) => ({
+    ...(diagnostics ? { childCorrelation: diagnostics.correlateChild(sessionId) } : {}),
+  });
   const setTimeoutFn = options.setTimeout ?? globalThis.setTimeout.bind(globalThis);
   const queue = createAsyncQueue();
   const spawnReservations = new Set<string>();
@@ -227,9 +233,11 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
 
   function reserveSpawn(sessionId: string, kind: SpawnKind): boolean {
     if (spawnReservations.has(sessionId)) {
+      diagnostics?.record("spawn.decision", "already-spawning", childCorrelation(sessionId));
       return true;
     }
     if (!registry.reservePaneCapacity(sessionId, config.maxPanes)) {
+      diagnostics?.record("spawn.decision", "capacity-full", childCorrelation(sessionId));
       if (kind === "reopen") {
         logger.warn("Reopen deferred because capacity was full", { sessionId });
         return false;
@@ -240,6 +248,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       return false;
     }
     spawnReservations.add(sessionId);
+    diagnostics?.record("spawn.decision", "capacity-reserved", childCorrelation(sessionId));
     return true;
   }
 
@@ -288,6 +297,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   async function runSpawn(sessionId: string, kind: SpawnKind): Promise<void> {
     const plan = createChildPaneSplitPlan(childPaneIds, paneId);
     const environment = attachLauncher.environment;
+    diagnostics?.record("split.result", "requested", childCorrelation(sessionId));
     const newPaneId = await herdrClient.splitPane({
       paneId: plan.targetPaneId,
       direction: plan.direction,
@@ -298,14 +308,18 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         : {}),
     });
     if (newPaneId === null) {
+      diagnostics?.record("split.result", "rejected", childCorrelation(sessionId));
+      diagnostics?.record("spawn.start", "failed", childCorrelation(sessionId));
       fail(sessionId, "split_failed");
       return;
     }
+    diagnostics?.record("split.result", "applied", childCorrelation(sessionId));
     registry.trackPaneCapacity(sessionId, newPaneId);
 
     // Deletion can arrive while splitPane is in flight. The new pane is the
     // only resource created by this operation, so close it without attaching.
     if (registry.get(sessionId)?.state === "closing") {
+      diagnostics?.record("split.result", "pane-confirmed", childCorrelation(sessionId));
       await closeSpawnedPane(sessionId, newPaneId, true);
       return;
     }
@@ -320,9 +334,14 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       // Only the freshly created pane may be rolled back; the child session
       // itself is never touched.
       if (await rollbackPane(newPaneId)) {
+        diagnostics?.record("rollback.result", "applied", childCorrelation(sessionId));
         registry.releasePaneCapacity(newPaneId);
         await rebalanceOwnedColumn();
+      } else {
+        diagnostics?.record("rollback.result", "recovery-retained", childCorrelation(sessionId));
       }
+      diagnostics?.record("attach.result", "failed", childCorrelation(sessionId));
+      diagnostics?.record("spawn.start", "failed", childCorrelation(sessionId));
       fail(sessionId, "attach_failed");
       return;
     }
@@ -335,6 +354,8 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     registry.setPaneId(sessionId, newPaneId);
     childPaneIds.push(newPaneId);
     registry.transitionTo(sessionId, "attached");
+    diagnostics?.record("attach.result", "attached", childCorrelation(sessionId));
+    diagnostics?.record("spawn.start", "completed", childCorrelation(sessionId));
     if (kind === "reopen") {
       logger.info("Child reopened and attached", { sessionId, paneId: newPaneId });
     } else {
@@ -381,6 +402,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       return Promise.resolve();
     }
 
+    diagnostics?.record("spawn.start", "started", childCorrelation(session.sessionId));
     let taskStarted = false;
     return queue
       .enqueue(async () => {
@@ -403,6 +425,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         registry.releasePaneCapacityReservation(session.sessionId);
       })
       .catch((error: unknown) => {
+        diagnostics?.record("spawn.start", "failed", childCorrelation(session.sessionId));
         if (!taskStarted && kind === "reopen") {
           logger.warn("reopen enqueue failed because the serialized queue was unavailable", {
             sessionId: session.sessionId,
@@ -524,16 +547,20 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     ) {
       return;
     }
+    const correlation = childCorrelation(sessionId);
     const parsed = sessionCreatedPropertiesSchema.safeParse(event.properties);
     if (!parsed.success) {
+      diagnostics?.record("event.normalization", "invalid-payload");
       return;
     }
     const parentId = parsed.data.info.parentID;
     if (!parentId) {
+      diagnostics?.record("child.registration", "not-owned", correlation);
       pendingSpawnRequests.delete(sessionId);
       return;
     }
     if (isTerminalChildParent(registry.get(parentId))) {
+      diagnostics?.record("child.registration", "terminal-parent", correlation);
       pendingSpawnRequests.delete(sessionId);
       logger.debug("Child parent is terminal before ownership resolution", {
         sessionId,
@@ -545,6 +572,8 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     // Claimed before the await so a delete or duplicate create arriving
     // while ownership resolves is recorded against the in-flight attempt.
     ownershipPending.add(sessionId);
+    const ownershipStartedAt = Date.now();
+    diagnostics?.record("child.ownership", "started", correlation);
     try {
       const owned = await ownershipResolver.isOwnedChild({ sessionId, parentId });
       if (disposed || registry.has(sessionId) || deletedBeforeRegistration.has(sessionId)) {
@@ -552,6 +581,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         // irreversible even for duplicate created events. The dispose and
         // registry checks keep the tombstone intact for those reasons.
         if (!disposed && !registry.has(sessionId)) {
+          diagnostics?.record("child.registration", "deleted-before-registration", correlation);
           logger.info("Pre-registration deletion prevented child registration", {
             sessionId,
           });
@@ -559,6 +589,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         return;
       }
       if (isTerminalChildParent(registry.get(parentId))) {
+        diagnostics?.record("child.registration", "terminal-parent", correlation);
         pendingSpawnRequests.delete(sessionId);
         logger.debug("Child parent became terminal during ownership resolution", {
           sessionId,
@@ -567,18 +598,30 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         return;
       }
       if (!owned) {
+        diagnostics?.record("child.ownership", "not-owned", {
+          ...correlation,
+          elapsedMs: Date.now() - ownershipStartedAt,
+        });
+        diagnostics?.record("child.registration", "not-owned", correlation);
         pendingSpawnRequests.delete(sessionId);
         logger.debug("Child session not owned", { sessionId, parentId });
         return;
       }
+      diagnostics?.record("child.ownership", "owned", {
+        ...correlation,
+        elapsedMs: Date.now() - ownershipStartedAt,
+      });
       const registered = registry.register(sessionId, parentId);
       if (!registered) {
+        diagnostics?.record("child.registration", "duplicate", correlation);
         logger.debug("Child session already registered", { sessionId, parentId });
         return;
       }
+      diagnostics?.record("child.registration", "registered", correlation);
       logger.info("Child session registered", { sessionId, parentId });
 
       if (pendingSpawnRequests.delete(sessionId)) {
+        diagnostics?.record("spawn.decision", "pending", correlation);
         const registeredSession = registry.get(sessionId);
         if (registeredSession) {
           await enqueueSpawn(registeredSession, "initial");
@@ -609,6 +652,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         return;
       }
       pendingSpawnRequests.add(sessionId);
+      diagnostics?.record("spawn.decision", "pending", childCorrelation(sessionId));
       return;
     }
 
@@ -726,10 +770,20 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   }
 
   async function handleSessionIdle(event: Event): Promise<void> {
-    if (!automaticIdleClose) {
-      return;
-    }
     const sessionId = resolveSessionId(event);
+    if (sessionId && !registry.has(sessionId)) {
+      diagnostics?.record(
+        "child.registration",
+        "idle-before-registration",
+        childCorrelation(sessionId),
+      );
+      diagnostics?.record(
+        "spawn.decision",
+        "idle-before-registration",
+        childCorrelation(sessionId),
+      );
+    }
+    if (!automaticIdleClose) return;
     if (!sessionId) {
       return;
     }
@@ -737,7 +791,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     if (!session) {
       // A settled execution can arrive before the asynchronous ownership read.
       // Clear only a previously recorded activity demand, not unknown identity.
-      pendingSpawnRequests.delete(sessionId);
+      if (pendingSpawnRequests.delete(sessionId)) {
+        diagnostics?.record("spawn.decision", "pending-cancelled", childCorrelation(sessionId));
+      }
       return;
     }
     if (session.state === "spawning") {

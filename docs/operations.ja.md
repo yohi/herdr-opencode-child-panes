@@ -18,7 +18,17 @@
 - アイドルタイマーの開始とキャンセル。
 - ペインのクローズと最終状態（`closed`、`failed`、`ignored`）。
 
-`HERDR_CHILD_PANES_DEBUG` を有効にすると、セッションや前提条件の一部、ライフサイクルの判断、アイドルタイマーの診断情報、認証情報と URL のクエリおよびフラグメントを除去したアタッチコマンドなど、追加の診断ログが出力されます。Herdr CLI の出力はログに記録されません。
+## Runtime診断File
+
+`HERDR_CHILD_PANES_DEBUG=true`（または前後に空白のない`1`／`yes`。大文字小文字は区別しません）を指定すると、許可済みRuntime Eventと結果を`$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`へ書き込みます。記録するのは固定分類、一時的な数値相関値、制限された時間／件数／真偽値だけです。Credential、Session ID、Pane ID、会話／Tool内容、任意Event Payload、例外文は含めず、TUIのstdout／stderrにも出しません。
+
+DirectoryとFileの権限はそれぞれ`0700`と`0600`です。所有者、権限、File形式、Symlinkの検査に失敗した場合は書き込みを拒否し、容量が1 MiBに達すると追記を停止します。同じOSユーザーから読めるローカルDataです。削除する場合は、Logだけを次のCommandで消してください。
+
+```sh
+rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl"
+```
+
+診断を消す目的で親の所有権／Recovery state Directoryを削除しないでください。診断の書き込み失敗は無視し、Pane管理を妨げません。
 
 ## アイドルタイムアウトの動作
 

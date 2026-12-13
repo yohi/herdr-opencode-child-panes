@@ -31,7 +31,7 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`、`right`、`down` | 後方互換性のためにパースされます。固定レイアウトでは最初の子を右方向に、追加の子を右カラム内で下方向に分割するため、この値はレイアウトに影響しません。 |
 | `HERDR_CHILD_PANES_AUTH_PROFILE` | _(未設定)_ | カタログに登録された認証Profile ID | Native TUI専用です。固定CatalogのProfileを選択し、Profileを承認する機能ではありません。2.5.1限定利用では`candidate-a-local-service-2.5.1`を指定します。 |
 | `HERDR_CHILD_PANES_LIMITED_USE` | _(未設定)_ | `1`のみ | `HERDR_CHILD_PANES=true`も明示された場合に限り、固定2.5.1限定利用を選択します。Catalog状態、認証、所有権、Executable Attestationは変更しません。他のProfileでは無視します。 |
-| `HERDR_CHILD_PANES_DEBUG` | `false` | `true`、`false`、`0`、`1`、`yes`、`no` | `true`、`1`、`yes` とパースされるとデバッグログを有効化します。 |
+| `HERDR_CHILD_PANES_DEBUG` | `false` | `true`、`false`、`0`、`1`、`yes`、`no` | 値が前後に空白のない`true`、`1`、`yes`（大文字小文字を区別しない）の場合だけ、固定分類のRuntime診断を有効化します。 |
 
 ## フォールバック動作
 
@@ -43,6 +43,9 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 ## セキュリティへの影響
 
 - `HERDR_ENV` と `HERDR_PANE_ID` は、信頼できないソースではなく Herdr によって提供されなければなりません。
+- Runtime診断は`HERDR_CHILD_PANES_DEBUG`を明示した場合だけ書き込みます。記録するのは固定Event／結果分類、一時的な数値相関値、経過時間、件数、真偽値です。Credential、Session ID、Pane ID、会話やToolの内容、任意Payload、例外文は記録しません。TUIのstdout／stderrにも出しません。
+- JSONLは`$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`に保存します。Directoryは`0700`、Fileは`0600`で作成し、所有者、権限、File形式、Symlinkの検査に失敗した場合は書き込みません。容量が1 MiBに達すると追記を停止します。再開するにはFileを削除してTUIを再起動してください。同じOSユーザーから読めるローカルFileであり、ローカルDiskを使用します。
+- 診断Logだけを削除する場合は`rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl"`を実行します。診断の後始末として親の所有権／Recovery state Directoryを削除しないでください。
 - 限定利用でも登録済みServiceの新鮮な認証証拠、正確なVersion一致、Root所有権再検証、対象Identity確認、Replay Protection、Child Executable Attestation、Guarded Rollbackを引き続き要求します。確認不能や失敗時はMutationを拒否します。
 - Child実行環境がLinux `/proc/<pid>/environ`で同一OSユーザーから見える残余Credentialリスクは残ります。限定Opt-inによって承認や低減はされません。
 

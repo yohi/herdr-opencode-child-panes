@@ -1,3 +1,5 @@
+import type { RuntimeDiagnostics } from "./runtime-diagnostics.js";
+
 /**
  * OpenCode V2 events are framed as { type, data, ... }.
  * Only documented, session-scoped payloads may drive a child pane.
@@ -41,14 +43,34 @@ const ACTIVITY = new Set([
 export function normalizeV2Event(
   event: V2Event,
   pluginDirectory?: string,
+  diagnostics?: RuntimeDiagnostics,
 ): NormalizedPaneEvent | undefined {
+  let correlation: number | undefined;
+  const reject = (
+    outcome:
+      | "missing-session-id"
+      | "missing-parent-id"
+      | "directory-mismatch"
+      | "unsupported"
+      | "invalid-payload",
+  ) => {
+    diagnostics?.record("event.normalization", outcome, {
+      ...(correlation === undefined ? {} : { childCorrelation: correlation }),
+    });
+    return undefined;
+  };
+  if (typeof event?.type !== "string" || event.type.length === 0) {
+    return reject("invalid-payload");
+  }
   const id = sessionId(event.data);
-  if (!id) return undefined;
+  if (!id) return reject("missing-session-id");
+  correlation = diagnostics?.correlateChild(id);
 
   if (event.type === "session.created") {
     const data = record(event.data);
     const parent = data?.parentID;
-    if (typeof parent !== "string" || parent.trim().length === 0) return undefined;
+    if (typeof parent !== "string" || parent.trim().length === 0)
+      return reject("missing-parent-id");
     // The V2 plugin location need not be the session's current location.
     // Until cross-location attach is validated, never attach in a guessed directory.
     const location = record(data?.location);
@@ -56,14 +78,23 @@ export function normalizeV2Event(
       pluginDirectory !== undefined &&
       (typeof location?.directory !== "string" || location.directory !== pluginDirectory)
     )
-      return undefined;
+      return reject("directory-mismatch");
+    diagnostics?.record("event.normalization", "accepted", {
+      ...(correlation === undefined ? {} : { childCorrelation: correlation }),
+    });
     return { type: "session.created", properties: { info: { id, parentID: parent } } };
   }
   if (event.type === "session.deleted") {
+    diagnostics?.record("event.normalization", "accepted", {
+      ...(correlation === undefined ? {} : { childCorrelation: correlation }),
+    });
     return { type: "session.deleted", properties: { info: { id } } };
   }
   if (event.type === "session.status") {
-    if (record(record(event.data)?.status)?.type !== "idle") return undefined;
+    if (record(record(event.data)?.status)?.type !== "idle") return reject("unsupported");
+    diagnostics?.record("event.normalization", "accepted", {
+      ...(correlation === undefined ? {} : { childCorrelation: correlation }),
+    });
     return { type: "session.status", properties: { sessionID: id, status: { type: "idle" } } };
   }
   // V2.3.2 emits one durable terminal event for a settled busy period.
@@ -77,15 +108,22 @@ export function normalizeV2Event(
       typeof reason === "string" &&
       ["user", "superseded", "inactivity"].includes(reason))
   ) {
+    diagnostics?.record("event.normalization", "accepted", {
+      ...(correlation === undefined ? {} : { childCorrelation: correlation }),
+    });
     return { type: "session.idle", properties: { sessionID: id } };
   }
   if (event.type === "session.idle") {
+    diagnostics?.record("event.normalization", "accepted", {
+      ...(correlation === undefined ? {} : { childCorrelation: correlation }),
+    });
     return { type: "session.idle", properties: { sessionID: id } };
   }
   if (ACTIVITY.has(event.type)) {
     // Only an actual execution/step/part signal may become "busy".
     // A raw V2 session.status=busy MUST NOT create a pane.
+    diagnostics?.record("event.normalization", "accepted");
     return { type: "session.status", properties: { sessionID: id, status: { type: "busy" } } };
   }
-  return undefined;
+  return reject("unsupported");
 }

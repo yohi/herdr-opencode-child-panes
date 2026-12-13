@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import type { RootObservation } from "./ownership-guard.js";
+import type { RuntimeDiagnostics } from "./runtime-diagnostics.js";
 import { canonicalServerUrl } from "./server-url.js";
 import type { PaneInfo } from "./types.js";
 
@@ -30,6 +31,7 @@ export function createRootObserver(input: {
   readonly serverInfo: () => Promise<Server>;
   readonly sessionGet: (id: string) => Promise<Session>;
   readonly paneGet: (id: string) => Promise<PaneInfo | null>;
+  readonly diagnostics?: RuntimeDiagnostics;
   readonly context: {
     readonly herdrSession: string;
     readonly socketPath: string;
@@ -38,28 +40,92 @@ export function createRootObserver(input: {
   };
 }): () => Promise<RootObservation | undefined> {
   return async () => {
+    const startedAt = performance.now();
     try {
-      if (input.context.passive) return;
+      if (input.context.passive) {
+        input.diagnostics?.record("root.observation", "unavailable");
+        return;
+      }
       const route = input.route();
-      if (route.type !== "session") return;
+      if (route.type !== "session") {
+        input.diagnostics?.record("root.observation", "route-home");
+        return;
+      }
+      input.diagnostics?.record("root.observation", "route-session");
       const [server, session, pane] = await Promise.all([
-        input.serverInfo(),
-        input.sessionGet(route.sessionID),
-        input.paneGet(input.context.paneId),
+        input.serverInfo().then(
+          (value) => {
+            input.diagnostics?.record("root.observation", "server-available");
+            return value;
+          },
+          (error: unknown) => {
+            input.diagnostics?.record("root.observation", "unavailable");
+            throw error;
+          },
+        ),
+        input.sessionGet(route.sessionID).then(
+          (value) => {
+            input.diagnostics?.record("root.observation", "session-found");
+            return value;
+          },
+          (error: unknown) => {
+            input.diagnostics?.record("root.observation", "session-unavailable");
+            throw error;
+          },
+        ),
+        input.paneGet(input.context.paneId).then(
+          (value) => {
+            input.diagnostics?.record("root.observation", value ? "pane-found" : "pane-missing");
+            return value;
+          },
+          (error: unknown) => {
+            input.diagnostics?.record("root.observation", "pane-missing");
+            throw error;
+          },
+        ),
       ]);
       const latest = input.route();
+      if (latest.type !== "session" || latest.sessionID !== route.sessionID) {
+        input.diagnostics?.record("root.observation", "route-changed", {
+          elapsedMs: performance.now() - startedAt,
+        });
+        return;
+      }
+      if (session.id !== route.sessionID) {
+        input.diagnostics?.record("root.observation", "unavailable", {
+          elapsedMs: performance.now() - startedAt,
+        });
+        return;
+      }
+      if (session.parentID !== undefined) {
+        input.diagnostics?.record("root.observation", "child-session", {
+          elapsedMs: performance.now() - startedAt,
+        });
+        return;
+      }
+      input.diagnostics?.record("root.observation", "root-session", {
+        elapsedMs: performance.now() - startedAt,
+      });
+      if (!pane) {
+        input.diagnostics?.record("root.observation", "pane-missing", {
+          elapsedMs: performance.now() - startedAt,
+        });
+        return;
+      }
       if (
-        latest.type !== "session" ||
-        latest.sessionID !== route.sessionID ||
-        session.id !== route.sessionID ||
-        session.parentID !== undefined ||
-        !pane ||
         pane.pane_id !== input.context.paneId ||
         !pane.terminal_id ||
         !pane.workspace_id ||
         !pane.tab_id
-      )
+      ) {
+        input.diagnostics?.record("root.observation", "pane-mismatch", {
+          elapsedMs: performance.now() - startedAt,
+        });
         return;
+      }
+      input.diagnostics?.record("root.observation", "observed", {
+        elapsedMs: performance.now() - startedAt,
+      });
       return {
         // The binding keeps the canonical form so every later identity comparison agrees.
         server: { ...server, urls: server.urls.map((url) => canonicalServerUrl(url) ?? url) },
@@ -76,6 +142,9 @@ export function createRootObserver(input: {
         passive: false,
       };
     } catch {
+      input.diagnostics?.record("root.observation", "unavailable", {
+        elapsedMs: performance.now() - startedAt,
+      });
       return;
     }
   };

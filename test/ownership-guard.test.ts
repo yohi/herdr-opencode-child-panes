@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireGuard, resolveRecoveryRoot } from "../src/ownership-guard.js";
 import { acquireOwnershipLock } from "../src/ownership-lock.js";
+import type { RuntimeDiagnostics } from "../src/runtime-diagnostics.js";
 
 /**
  * Lets a test fail every content write on an exclusively created marker file:
@@ -52,6 +53,35 @@ afterEach(async () => {
 });
 
 describe.skipIf(process.platform !== "linux")("ownership guard", () => {
+  it("records fixed owner lock and revocation categories without root identity", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "guard-"));
+    dirs.push(dir);
+    const records: Array<{ event: string; outcome: string }> = [];
+    const diagnostics: RuntimeDiagnostics = {
+      record(event, outcome) {
+        records.push({ event, outcome });
+      },
+      correlateChild: () => 1,
+      flush: async () => {},
+      path: () => "",
+    };
+    let observed = structuredClone(root);
+    const guard = await acquireGuard({
+      recoveryHome: dir,
+      observe: async () => observed,
+      diagnostics,
+    });
+    expect(guard).toBeDefined();
+    if (!guard) throw new Error("missing owner");
+
+    observed = { ...observed, pane: { ...observed.pane, terminalId: "changed-terminal" } };
+    expect(await guard.validate()).toBe(false);
+    expect(records).toContainEqual({ event: "ownership.guard", outcome: "owner-acquired" });
+    expect(records).toContainEqual({ event: "ownership.validation", outcome: "pane-mismatch" });
+    expect(JSON.stringify(records)).not.toContain(root.session.id);
+    await guard.release();
+  });
+
   it("blocks takeover after an unresolved mutation and preserves the marker across server restart", async () => {
     const dir = await mkdtemp(join(tmpdir(), "guard-"));
     dirs.push(dir);

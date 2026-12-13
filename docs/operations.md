@@ -20,7 +20,17 @@ The plugin logs lifecycle events and warnings:
 - `Pre-registration deletion prevented child registration` when a session is deleted before ownership resolution finishes.
 - `reopen enqueue failed because the serialized queue was unavailable` when disposal prevents a handoff.
 
-When `HERDR_CHILD_PANES_DEBUG` is enabled, additional diagnostic logs include selected session and prerequisite details, lifecycle decisions, idle-timer diagnostics, and an attach command with credentials, URL queries, and fragments redacted. Herdr CLI output is not logged.
+## Runtime diagnostic file
+
+With `HERDR_CHILD_PANES_DEBUG=true` (or exact `1` / `yes`, case-insensitive), the plugin writes allowlisted runtime events and outcomes to `$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`. The file contains only fixed categories and numeric temporary correlation values plus bounded timing/count/boolean fields. It excludes credentials, session and pane IDs, conversation/tool content, arbitrary event payloads, and exception messages; it is not written to TUI stdout/stderr.
+
+The directory and file use `0700` and `0600` permissions. Writes fail closed on ownership, permission, file-type, or symlink mismatches, and stop when the file reaches 1 MiB. This data is local and readable by the same OS user. Remove only the log with:
+
+```sh
+rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl"
+```
+
+Do not delete the parent ownership/recovery state directory to clear diagnostics. Diagnostic write failures are intentionally ignored and do not block pane management.
 
 ## Idle timeout behavior
 

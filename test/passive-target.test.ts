@@ -74,6 +74,27 @@ describe("non-secret passive target input", () => {
     expect(command).not.toMatch(/OPENCODE_PASSWORD|AWS_SECRET_ACCESS_KEY/);
   });
 
+  it("forwards only an explicit boolean Debug selection to launcher children", () => {
+    const command = boundary.buildPassiveTargetCommand(
+      createPassiveTargetFixture(Date.now(), "/workspace/child"),
+      {
+        HERDR_CHILD_PANES_DEBUG: "true",
+        OPENCODE_PASSWORD: "must-not-propagate",
+      },
+      { rootCorrelation: 11, childCorrelation: 3 },
+    );
+    const rejected = boundary.buildPassiveTargetCommand(
+      createPassiveTargetFixture(Date.now(), "/workspace/child"),
+      { HERDR_CHILD_PANES_DEBUG: "true; printf unsafe" },
+    );
+
+    expect(command).toContain("HERDR_CHILD_PANES_DEBUG='true' ");
+    expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_ROOT=11 ");
+    expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_CHILD=3 ");
+    expect(rejected).not.toContain("HERDR_CHILD_PANES_DEBUG");
+    expect(command).not.toContain("must-not-propagate");
+  });
+
   it("accepts supplementary-plane identity characters", () => {
     const unicodeTarget = { ...target, launchId: "launch-😀" };
     expect(boundary.decodePassiveTarget(JSON.stringify(unicodeTarget), now)).toEqual(unicodeTarget);
