@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lookupAuthPolicy } from "../src/auth-catalog.js";
+import { lookupAuthPolicy, resolveAuthActivation } from "../src/auth-catalog.js";
 import { checkAuthProfile } from "../src/auth-profile.js";
 
 describe("Candidate A authentication policy", () => {
@@ -38,6 +38,7 @@ describe("Candidate A authentication policy", () => {
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
+      ...(profileId === "candidate-a-local-service-2.5.1" ? { limitedUse: true } : {}),
       evidence,
     });
     expect(Object.isFrozen(policy)).toBe(true);
@@ -75,5 +76,34 @@ describe("Candidate A authentication policy", () => {
         authentication: "authenticated",
       }).allowed,
     ).toBe(true);
+  });
+
+  it("requires the exact opt-in and fixed 2.5.1 profile for limited activation", () => {
+    expect(resolveAuthActivation(undefined, true, true)).toEqual({
+      kind: "denied",
+      reason: "profile-unset",
+    });
+    expect(resolveAuthActivation("unknown", true, true)).toEqual({
+      kind: "denied",
+      reason: "profile-invalid",
+    });
+    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", true, false)).toEqual({
+      kind: "denied",
+      reason: "limited-use-not-selected",
+    });
+    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", false, true)).toEqual({
+      kind: "denied",
+      reason: "activation-disabled",
+    });
+    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", true, true)).toEqual({
+      kind: "limited",
+    });
+    expect(resolveAuthActivation("candidate-a-local-service-2.4.2", true, true)).toEqual({
+      kind: "denied",
+      reason: "unapproved-profile",
+    });
+    expect(resolveAuthActivation("candidate-a-local-service", true, false)).toEqual({
+      kind: "approved",
+    });
   });
 });

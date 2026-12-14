@@ -1,11 +1,11 @@
 # herdr-opencode-child-panes
 
-> **バージョン方針:** **v1.x**はV1サポートブランチで保守します。v2.x統合の検証済み基準はOpenCode **2.3.2**とHerdr **0.9.4**です。**2.4.2**と**2.5.1**は別Candidateとして未検証・未承認です。OpenCode 2.1.4以降の一般的な互換性は確認されていません。製品受入は未完了のため、本番環境を更新しないでください。[V2移行メモ](docs/migration-v2.md)を参照。
+> **バージョン方針:** **v1.x**はV1サポートブランチで保守します。v2.xで正式承認されたProfileはOpenCode **2.3.2**とHerdr **0.9.4**です。OpenCode **2.5.1**向けにはHerdr **0.9.4**／Protocol **22**限定の利用経路を準備中ですが、Catalogは未検証・未承認、Runtime受入は部分的で、自動Idle Closeは無効です。リリース済み**2.2.0**にはこの変更は含まれません。OpenCode 2.1.4以降の一般互換性も確認されていません。本番環境を更新しないでください。[V2移行メモ](docs/migration-v2.md)を参照。
 
 [English](README.md)
 
 > [!IMPORTANT]
-> **ペイン管理はNative TUIプラグインへ移行しました(本番利用できる状態ではありません)。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインのAttachは行わず、移行を促す警告のみを出力します。パッケージにはTUIエントリ(`./tui`)がありますが、読み込むだけではペイン管理は有効になりません。Candidate Aの採用はOwner承認済みで、Catalogでは`VERIFIED`(2026-12-06のChild-flow証拠)かつ`defaultEnabled: false`として記録されています。管理は明示的Opt-inと一致する実行時認証証拠、さらに検証済みChild実行対象の選択が揃った場合にのみ開始し、実ホスト受入は未完了のため本番環境では使用しないでください。手順は[移行ガイド](docs/migration-v2.md#native-tui-plugin-opencode-232)を参照してください。以下のクイックスタート、インストール、機能、動作の仕組み、使い方、設定の各節は退役した動作を説明する歴史的な記録で、現在は無効です。現在のセットアップや使用手順として扱わないでください。
+> **ペイン管理はNative TUIプラグインを使いますが、一般的な本番利用は未承認です。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインAttachは行わず、移行警告のみを出力します。OpenCode 2.5.1限定経路は、変更を含むOwner承認済みPackage、固定Profileと環境変数の明示選択、一致する認証証拠が必要です。Catalogの`UNVERIFIED`／`NOT_APPROVED`、`defaultEnabled: false`、Runtime受入`PARTIAL`は維持し、自動Idle Closeは無効です。リリース済み2.2.0は対象外です。本番配備しないでください。[移行ガイド](docs/migration-v2.md#native-tui-plugin-opencode-232-and-251-limited-use)を参照してください。以下の歴史的な節は現在のセットアップ手順ではありません。
 
 > [!NOTE]
 > この文書は [English version](README.md) の日本語訳です。

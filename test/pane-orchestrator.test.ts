@@ -13,6 +13,7 @@ import {
   type PaneOrchestrator,
   createPaneOrchestrator,
 } from "../src/pane-orchestrator.js";
+import type { RuntimeDiagnostics } from "../src/runtime-diagnostics.js";
 import type { HerdrChildPanesConfig, HerdrClient } from "../src/types.js";
 import type { NormalizedPaneEvent as Event } from "../src/v2-events.js";
 
@@ -74,10 +75,13 @@ interface Fixture {
   readonly info: Mock<Logger["info"]>;
   readonly warn: Mock<Logger["warn"]>;
   readonly error: Mock<Logger["error"]>;
+  readonly diagnosticRecords: Array<{ event: string; outcome: string; childCorrelation?: number }>;
 }
 interface FixtureOptions {
   readonly registry?: CreateChildSessionRegistryOptions;
   readonly attachEnvironment?: Readonly<Record<string, string>>;
+  readonly automaticIdleClose?: boolean;
+  readonly diagnostics?: RuntimeDiagnostics;
 }
 
 function createFixture(
@@ -123,6 +127,10 @@ function createFixture(
     warn: vi.fn(),
     error: vi.fn(),
   };
+  const diagnosticRecords: Fixture["diagnosticRecords"] =
+    fixtureOptions.diagnostics && "records" in fixtureOptions.diagnostics
+      ? (fixtureOptions.diagnostics.records as Fixture["diagnosticRecords"])
+      : [];
   const orchestratorOptions: CreatePaneOrchestratorOptions & {
     readonly rollbackPane: (paneId: string) => Promise<boolean>;
   } = {
@@ -136,6 +144,8 @@ function createFixture(
     attachLauncher,
     logger,
     rollbackPane,
+    automaticIdleClose: fixtureOptions.automaticIdleClose,
+    diagnostics: fixtureOptions.diagnostics,
   };
   return {
     orchestrator: createPaneOrchestrator(orchestratorOptions),
@@ -151,8 +161,93 @@ function createFixture(
     info: logger.info as Mock<Logger["info"]>,
     warn: logger.warn as Mock<Logger["warn"]>,
     error: logger.error as Mock<Logger["error"]>,
+    diagnosticRecords,
   };
 }
+
+describe("limited-use idle close policy", () => {
+  it("keeps the child pane attached when automatic idle close is disabled", async () => {
+    vi.useFakeTimers();
+    const fixture = createFixture({}, { automaticIdleClose: false });
+    await attachChild(fixture);
+
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("attached");
+    expect(fixture.closePane).not.toHaveBeenCalled();
+    expect(fixture.rollbackPane).not.toHaveBeenCalled();
+    await fixture.orchestrator.dispose();
+    vi.useRealTimers();
+  });
+
+  it("still processes confirmed Child deletion when automatic idle close is disabled", async () => {
+    const fixture = createFixture({}, { automaticIdleClose: false });
+    await attachChild(fixture);
+
+    await fixture.orchestrator.handleEvent(deletedEvent(CHILD_ID));
+
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("closed");
+    await fixture.orchestrator.dispose();
+  });
+});
+
+describe("runtime diagnostic correlation", () => {
+  it("correlates activity-before-registration through split and attach without session identifiers", async () => {
+    const records: Array<{
+      event: string;
+      outcome: string;
+      childCorrelation?: number;
+    }> = [];
+    const diagnostics: RuntimeDiagnostics & { records: typeof records } = {
+      records,
+      record(event, outcome, metadata) {
+        records.push({
+          event,
+          outcome,
+          ...(metadata?.childCorrelation === undefined
+            ? {}
+            : { childCorrelation: metadata.childCorrelation }),
+        });
+      },
+      correlateChild: () => 1,
+      flush: async () => {},
+      path: () => "",
+    };
+    const fixture = createFixture({}, { diagnostics });
+
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(createdEvent(CHILD_ID, PARENT_ID));
+
+    expect(records).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: "spawn.decision",
+          outcome: "pending",
+          childCorrelation: 1,
+        }),
+        expect.objectContaining({
+          event: "child.registration",
+          outcome: "registered",
+          childCorrelation: 1,
+        }),
+        expect.objectContaining({
+          event: "split.result",
+          outcome: "applied",
+          childCorrelation: 1,
+        }),
+        expect.objectContaining({
+          event: "attach.result",
+          outcome: "attached",
+          childCorrelation: 1,
+        }),
+      ]),
+    );
+    expect(JSON.stringify(records)).not.toContain(CHILD_ID);
+    await fixture.orchestrator.dispose();
+  });
+});
 
 async function registerOwnedChild(fixture: Fixture): Promise<void> {
   await fixture.orchestrator.handleEvent(createdEvent(CHILD_ID, PARENT_ID));

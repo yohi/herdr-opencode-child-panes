@@ -5,6 +5,10 @@ import { isVerifiedGuardedSplit } from "./guarded-herdr-client.js";
 import type { TypedMutationEvidence } from "./herdr-client.js";
 import type { MutationResult } from "./mutation-result.js";
 import type { acquireGuard } from "./ownership-guard.js";
+import {
+  DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_ROOT_CORRELATION_ENV,
+} from "./runtime-diagnostics.js";
 import { quoteShell } from "./shell-quote.js";
 
 // This is only the untrusted-input boundary. A parsed target is not proof of
@@ -211,6 +215,10 @@ export function correlatePassiveTarget(
 export function buildPassiveTargetCommand(
   target: PassiveTarget,
   environment: Readonly<NodeJS.ProcessEnv> = process.env,
+  diagnosticCorrelation?: {
+    readonly rootCorrelation: number;
+    readonly childCorrelation: number;
+  },
 ): string | undefined {
   const encoded = encodePassiveTarget(target);
   if (!encoded) return;
@@ -224,7 +232,27 @@ export function buildPassiveTargetCommand(
     return typeof value === "string" && isSafeRuntimeDirectory(value)
       ? [`${key}=${quoteShell(value)}`]
       : [];
-  }).join(" ");
-  const prefix = runtimeEnvironment ? `${runtimeEnvironment} ` : "";
+  });
+  const debug = environment.HERDR_CHILD_PANES_DEBUG;
+  const debugEnabled =
+    debug !== undefined &&
+    debug.trim() === debug &&
+    ["1", "true", "yes"].includes(debug.toLowerCase());
+  if (debug !== undefined && debugEnabled)
+    runtimeEnvironment.push(`HERDR_CHILD_PANES_DEBUG=${quoteShell(debug)}`);
+  if (
+    debugEnabled &&
+    diagnosticCorrelation &&
+    Number.isSafeInteger(diagnosticCorrelation.rootCorrelation) &&
+    diagnosticCorrelation.rootCorrelation > 0 &&
+    Number.isSafeInteger(diagnosticCorrelation.childCorrelation) &&
+    diagnosticCorrelation.childCorrelation > 0
+  ) {
+    runtimeEnvironment.push(
+      `${DIAGNOSTIC_ROOT_CORRELATION_ENV}=${diagnosticCorrelation.rootCorrelation}`,
+      `${DIAGNOSTIC_CHILD_CORRELATION_ENV}=${diagnosticCorrelation.childCorrelation}`,
+    );
+  }
+  const prefix = runtimeEnvironment.length > 0 ? `${runtimeEnvironment.join(" ")} ` : "";
   return `${prefix}HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET=${quoteShell(encoded)} node ${quoteShell(passiveLauncherPath)}`;
 }

@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin/tui";
-import { lookupAuthPolicy } from "./auth-catalog.js";
+import { resolveAuthActivation } from "./auth-catalog.js";
 import type { AuthObservation } from "./auth-profile.js";
 import { parseConfig } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
@@ -20,6 +20,12 @@ import { createDefaultRootAuthObservation } from "./root-auth-observation.js";
 import { createRootEvidenceProvider, startRootEvidenceResponder } from "./root-evidence.js";
 import { createRootObserver } from "./root-observer.js";
 import { type RootRuntime, type RootRuntimeController, createRootRuntime } from "./root-runtime.js";
+import {
+  DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_ROOT_CORRELATION_ENV,
+  type RuntimeDiagnostics,
+  createRuntimeDiagnostics,
+} from "./runtime-diagnostics.js";
 
 type Context = Plugin.Context;
 type Passive = ReturnType<typeof createPassiveManagement>;
@@ -33,6 +39,7 @@ const DEFAULT_RETRY_MS = 5_000;
 export interface TuiDependencies {
   readonly env?: NodeJS.ProcessEnv;
   readonly herdr?: TypedClient;
+  readonly diagnostics?: RuntimeDiagnostics;
   /** Root supervision interval: owner revalidation and (re)acquisition. */
   readonly pollMs?: number;
   /** Evidence/status pulse interval; the 5 s pulse TTL bounds staleness. */
@@ -55,9 +62,9 @@ export interface TuiDependencies {
 }
 
 /**
- * Pane management exists only for an explicit opt-in to a catalogued profile that is
- * both verified and approved. Anything else leaves the Root as a bare evidence owner,
- * and there is deliberately no fallback to any other attach path.
+ * Pane management exists only for an explicit opt-in to an approved profile or the
+ * fixed 2.5.1 limited-use policy. Anything else leaves the Root as a bare evidence
+ * owner, and there is deliberately no fallback to any other attach path.
  */
 function resolveManagement(
   ctx: Context,
@@ -67,17 +74,35 @@ function resolveManagement(
 ): TuiDependencies["startManagement"] {
   if (deps.startManagement) return deps.startManagement;
   const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
-  const policy = profile ? lookupAuthPolicy(profile) : undefined;
-  if (!profile || policy?.verification !== "VERIFIED" || policy.adoption !== "APPROVED") return;
+  const config = parseConfig(env);
+  const limitedUseSelected =
+    env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
+  const activation = resolveAuthActivation(profile, config.enabled, limitedUseSelected);
+  if (!profile || activation.kind === "denied") return;
+  const limitedUseOptIn = activation.kind === "limited";
   return createNativeManagement({
     ctx,
     herdr,
-    config: parseConfig(env),
+    config,
     profile,
+    limitedUseOptIn,
+    diagnose: (status) => showActivationDiagnostic(ctx, status),
+    diagnostics: deps.diagnostics,
     observation: deps.authObservation ?? createDefaultRootAuthObservation(ctx),
     completionTimeoutMs: deps.completionTimeoutMs,
     completionPollMs: deps.completionPollMs,
   });
+}
+
+function explicitlyEnabled(value: string | undefined): boolean {
+  if (value === undefined || value.trim() !== value) return false;
+  return ["1", "true", "yes"].includes(value.toLowerCase());
+}
+
+function diagnosticCorrelation(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[1-9]\d{0,15}$/.test(value)) return;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
 interface HerdrEnvironment {
@@ -106,13 +131,25 @@ export async function setupTui(
   ctx: Context,
   deps: TuiDependencies = {},
 ): Promise<Plugin.Cleanup | undefined> {
+  let diagnostics = deps.diagnostics;
   try {
     const env = deps.env ?? process.env;
+    diagnostics ??= createRuntimeDiagnostics({
+      enabled: explicitlyEnabled(env.HERDR_CHILD_PANES_DEBUG),
+      rootCorrelation: diagnosticCorrelation(env[DIAGNOSTIC_ROOT_CORRELATION_ENV]),
+      childCorrelation: diagnosticCorrelation(env[DIAGNOSTIC_CHILD_CORRELATION_ENV]),
+    });
+    diagnostics.record("activation.setup", "started");
     const passive = createPassiveManagement(env);
     const herdr = deps.herdr ?? createTypedHerdrClient();
-    if (passive.passive) return await setupPassiveChild(ctx, env, passive, herdr, deps);
-    return await setupRoot(ctx, env, passive, herdr, deps);
+    if (passive.passive) {
+      diagnostics.record("activation.setup", "passive");
+      return await setupPassiveChild(ctx, env, passive, herdr, { ...deps, diagnostics });
+    }
+    diagnostics.record("activation.setup", "root");
+    return await setupRoot(ctx, env, passive, herdr, { ...deps, diagnostics });
   } catch {
+    diagnostics?.record("activation.setup", "failed");
     // A failed setup must never disturb OpenCode; nothing is left half-started.
     return;
   }
@@ -133,7 +170,30 @@ async function setupRoot(
   deps: TuiDependencies,
 ): Promise<Plugin.Cleanup | undefined> {
   const prerequisites = herdrEnvironment(env);
-  if (!parseConfig(env).enabled || !prerequisites) return;
+  const config = parseConfig(env);
+  const diagnostics = deps.diagnostics;
+  if (!prerequisites) {
+    diagnostics?.record("activation.setup", "missing-herdr-environment");
+    showActivationDiagnostic(ctx, "herdr-environment-missing");
+    return;
+  }
+  diagnostics?.record("activation.decision", config.enabled ? "enabled" : "disabled");
+  if (!config.enabled) {
+    showActivationDiagnostic(ctx, "activation-disabled");
+    return;
+  }
+  const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
+  const limitedUseSelected =
+    env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
+  const activation = resolveAuthActivation(profile, config.enabled, limitedUseSelected);
+  diagnostics?.record(
+    "activation.decision",
+    activation.kind === "denied" ? activation.reason : activation.kind,
+    { flag: profile !== undefined },
+  );
+  if (activation.kind === "denied") {
+    showActivationDiagnostic(ctx, activation.reason);
+  }
 
   const observe = createRootObserver({
     route: () => ctx.ui.router.current(),
@@ -149,6 +209,7 @@ async function setupRoot(
       return pane.status === "found" ? pane.pane : null;
     },
     context: { ...prerequisites, passive: false },
+    diagnostics,
   });
   const startManagement = resolveManagement(ctx, env, herdr, deps);
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
@@ -157,6 +218,7 @@ async function setupRoot(
   let active: ActiveRoot | undefined;
   let closing: ActiveRoot | undefined;
   let orphan: { release(): Promise<boolean> } | undefined;
+  let ownershipDiagnosticSent = false;
   let nextAttempt = 0;
   let disposed = false;
   let running: Promise<void> | undefined;
@@ -176,7 +238,7 @@ async function setupRoot(
 
   async function attempt(): Promise<void> {
     let failed = false;
-    const owner = await passive.start({ observe }, async (acquired) => {
+    const owner = await passive.start({ observe, diagnostics }, async (acquired) => {
       const controller = createRootRuntime({ owner: acquired, host: ctx, herdr, heartbeatMs });
       const responder = await startRootEvidenceResponder({
         owner: acquired,
@@ -189,6 +251,7 @@ async function setupRoot(
       }
       try {
         const management = await startManagement?.(controller.runtime);
+        diagnostics?.record("ownership.guard", "owner-acquired");
         active = { owner: acquired, controller, responder, management };
       } catch (error) {
         failed = true;
@@ -199,6 +262,10 @@ async function setupRoot(
     });
     if (failed) nextAttempt = Date.now() + retryMs;
     if (owner && !active) orphan = owner;
+    if (!owner && !active && !ownershipDiagnosticSent) {
+      ownershipDiagnosticSent = true;
+      showActivationDiagnostic(ctx, "ownership-not-established");
+    }
   }
 
   async function step(): Promise<void> {
@@ -250,6 +317,46 @@ async function setupRoot(
   };
 }
 
+function showActivationDiagnostic(
+  ctx: Context,
+  status:
+    | "profile-unset"
+    | "profile-invalid"
+    | "activation-disabled"
+    | "limited-use-not-selected"
+    | "unapproved-profile"
+    | "herdr-environment-missing"
+    | "version-mismatch"
+    | "authentication-not-established"
+    | "ownership-not-established"
+    | "management-started"
+    | "limited-management-started",
+): void {
+  const message: Record<typeof status, string> = {
+    "profile-unset": "認証Profileが未設定です。",
+    "profile-invalid": "認証ProfileがCatalogにありません。",
+    "activation-disabled": "Child Pane機能が無効です。",
+    "limited-use-not-selected": "2.5.1限定利用の明示opt-inがありません。",
+    "unapproved-profile": "この認証Profileは承認されていません。",
+    "herdr-environment-missing": "HerdrのRoot環境情報が不足しています。",
+    "version-mismatch": "OpenCode / Herdr / ProtocolのVersionがPolicyと一致しません。",
+    "authentication-not-established": "登録ServiceのCredentialまたは認証を確認できません。",
+    "ownership-not-established": "Root Paneの所有権を確認できません。",
+    "management-started": "Child Pane管理を開始しました。",
+    "limited-management-started": "限定管理を開始しました。自動Idle Closeは無効です。",
+  };
+  try {
+    ctx.ui.toast.show({
+      title: "Herdr Child Panes",
+      message: message[status],
+      variant: "warning",
+      duration: 8_000,
+    });
+  } catch {
+    // Diagnostics must never interfere with OpenCode startup.
+  }
+}
+
 function childPaneContext(env: NodeJS.ProcessEnv): PassiveSessionInput["paneContext"] | undefined {
   const paneId = nonEmpty(env.HERDR_PANE_ID);
   const herdrSession = herdrSessionIdentity(env);
@@ -268,6 +375,7 @@ async function setupPassiveChild(
   herdr: TypedClient,
   deps: TuiDependencies,
 ): Promise<Plugin.Cleanup | undefined> {
+  const diagnostics = deps.diagnostics;
   // Whatever happens below, this instance never acquires an owner or starts management.
   // Only the exact marker the launcher sets may attach; any other value is inert.
   if (env.HERDR_CHILD_PANES_PASSIVE !== "1") return;
@@ -302,6 +410,8 @@ async function setupPassiveChild(
     paneContext,
     paneClient: herdr,
   };
+  const correlation = diagnostics?.correlateChild(target.child.sessionId);
+  const diagnosticMetadata = correlation === undefined ? {} : { childCorrelation: correlation };
   // The initial attach needs the live Root and the storage pulse to agree. Enduring
   // status afterwards relies on the pulse alone, as the live evidence expires with the launch TTL.
   const attachInput: PassiveSessionInput = {
@@ -322,6 +432,11 @@ async function setupPassiveChild(
 
   const run = async () => {
     const result = await showExistingPassiveSession(attachInput);
+    diagnostics?.record(
+      "attach.result",
+      result.status === "attached" ? "passive-attached" : "passive-rejected",
+      diagnosticMetadata,
+    );
     if (disposed || result.status !== "attached") return;
     // The authenticated client has now verified and navigated to the Root-issued
     // existing session. Scrub only this process's future subprocess environment.
@@ -358,7 +473,9 @@ async function setupPassiveChild(
     if ((firstPulse !== "active" && firstPulse !== "route-only") || disposed) return;
     timer = setInterval(() => void beat(), deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
   };
-  running = run().catch(() => undefined);
+  running = run().catch(() => {
+    diagnostics?.record("event.processing", "failed", diagnosticMetadata);
+  });
 
   let disposal: Promise<void> | undefined;
   return () => {

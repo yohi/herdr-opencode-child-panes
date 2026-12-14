@@ -1,9 +1,41 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { RuntimeDiagnostics } from "../src/runtime-diagnostics.js";
 import { normalizeV2Event } from "../src/v2-events.js";
 
 const directory = "/project";
 
 describe("OpenCode V2 event normalization", () => {
+  it("records a fixed rejection category without forwarding event data", () => {
+    const record = vi.fn();
+    const diagnostics = {
+      record,
+      correlateChild: vi.fn(() => 1),
+      rootCorrelation: vi.fn(() => 1),
+      isEnabled: vi.fn(() => true),
+      flush: vi.fn(async () => {}),
+      path: vi.fn(() => ""),
+    } satisfies RuntimeDiagnostics;
+
+    expect(
+      normalizeV2Event(
+        {
+          type: "session.created",
+          data: {
+            sessionID: "private-session-id",
+            parentID: "private-parent-id",
+            location: { directory: "/private/path" },
+          },
+        },
+        directory,
+        diagnostics,
+      ),
+    ).toBeUndefined();
+    expect(record).toHaveBeenCalledWith("event.normalization", "directory-mismatch", {
+      childCorrelation: 1,
+    });
+    expect(JSON.stringify(record.mock.calls)).not.toContain("private-session-id");
+  });
+
   it("registers only explicitly parented, same-location children", () => {
     expect(
       normalizeV2Event(

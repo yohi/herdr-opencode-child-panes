@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Plugin } from "@opencode/plugin/tui";
@@ -301,6 +301,52 @@ async function lockFree(h: Awaited<ReturnType<typeof host>>): Promise<boolean> {
 }
 
 describe("Root Native TUI wiring", () => {
+  it("does not create a diagnostics file unless Debug is explicitly enabled", async () => {
+    const h = await host();
+    const root = h.context({ type: "session", sessionID: h.rootId });
+    const cleanup = await setupTui(root.ctx, { env: h.env, herdr: h.herdr, pollMs: 20 });
+    if (cleanup) cleanups.push(cleanup);
+
+    const logPath = join(
+      h.home,
+      ".local",
+      "state",
+      "opencode-herdr-child-panes",
+      "diagnostics",
+      "runtime-diagnostics.jsonl",
+    );
+    await expect(lstat(logPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await cleanup?.();
+  });
+
+  it("writes opt-in root diagnostics without session identifiers", async () => {
+    const h = await host();
+    const root = h.context({ type: "session", sessionID: h.rootId });
+    const cleanup = await setupTui(root.ctx, {
+      env: { ...h.env, HERDR_CHILD_PANES_DEBUG: "true" },
+      herdr: h.herdr,
+      pollMs: 20,
+    });
+    if (cleanup) cleanups.push(cleanup);
+
+    const directory = join(h.home, ".local", "state", "opencode-herdr-child-panes", "diagnostics");
+    const logPath = join(directory, "runtime-diagnostics.jsonl");
+    await vi.waitFor(async () => {
+      const log = await readFile(logPath, "utf8");
+      expect(log).toContain('"event":"root.observation"');
+      expect(log).toContain('"event":"ownership.guard"');
+    });
+    const log = await readFile(logPath, "utf8");
+    expect(log).toContain('"event":"activation.setup"');
+    expect(log).toContain('"event":"root.observation"');
+    expect(log).toContain('"event":"ownership.guard"');
+    expect(log).not.toContain(h.rootId);
+    expect(log).not.toContain("/work");
+    expect((await lstat(directory)).mode & 0o777).toBe(0o700);
+    expect((await lstat(logPath)).mode & 0o777).toBe(0o600);
+    await cleanup?.();
+  });
+
   it("leaves Root TUI credential environment unchanged", async () => {
     const h = await host();
     setProcessEnvironment({

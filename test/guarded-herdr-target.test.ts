@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { AuthRequest } from "../src/auth-profile.js";
 import { type ChildEvidence, createTargetGuardedHerdrClient } from "../src/guarded-herdr-client.js";
 import { type Runner, createTypedHerdrClient } from "../src/herdr-client.js";
 import { type ObserveRoot, acquireGuard } from "../src/ownership-guard.js";
@@ -855,3 +856,384 @@ describe.skipIf(process.platform !== "linux")(
     });
   },
 );
+
+const observation251 = {
+  ...observation,
+  // The product Root observer canonicalizes server URLs into `URL.href` form
+  // before guarding; fixtures must present the same canonical shape.
+  server: { ...observation.server, version: "2.5.1", urls: ["http://127.0.0.1:3000/"] },
+};
+const observation232 = {
+  ...observation,
+  server: { ...observation.server, urls: ["http://127.0.0.1:3000/"] },
+};
+
+type LimitedOverrides = {
+  readonly optIn?: boolean;
+  readonly version?: string;
+  readonly herdr?: string;
+  readonly credential?: "present" | "missing" | "unknown";
+  readonly authentication?: "authenticated" | "unauthenticated" | "failed" | "unknown";
+  readonly onObserve?: () => void;
+};
+
+/** Real catalog policy `candidate-a-local-service-2.5.1` with valid non-secret evidence. */
+function limitedAuth(owner: Owner, overrides: LimitedOverrides = {}): AuthRequest {
+  const base: AuthRequest = {
+    profile: "candidate-a-local-service-2.5.1",
+    limitedUseOptIn: true,
+    async observe() {
+      const server = owner.getBinding().server;
+      overrides.onObserve?.();
+      return {
+        server: {
+          pid: server.pid,
+          version: overrides.version ?? server.version,
+          canonicalUrl: server.urls[0] ?? "",
+        },
+        herdrVersion: overrides.herdr ?? "0.9.4",
+        protocolVersion: 22,
+        credential: overrides.credential ?? "present",
+        authentication: overrides.authentication ?? "authenticated",
+      };
+    },
+  };
+  if (overrides.optIn === false) return { ...base, limitedUseOptIn: false };
+  return base;
+}
+
+function createSplitRunner() {
+  return vi.fn<Runner>(async (_path, args) => {
+    if (args[1] === "get")
+      return JSON.stringify({
+        result: { pane: args[2] === "root-pane" ? rootPane : childPane },
+      });
+    if (args[1] === "split") return JSON.stringify({ result: { pane: childPane } });
+    if (args[1] === "run") return "";
+    throw new Error("unexpected command");
+  });
+}
+
+describe.skipIf(process.platform !== "linux")(
+  "limited-use auth capture in guarded mutations",
+  () => {
+    it("admits a guarded split for the opted-in 2.5.1 candidate through the pre-mutation re-auth", async () => {
+      await withOwner(
+        "limited-split-",
+        async ({ owner }) => {
+          let observes = 0;
+          const auth = limitedAuth(owner, {
+            optIn: true,
+            onObserve: () => {
+              observes += 1;
+            },
+          });
+          const guard = createGuard(owner, createSplitRunner());
+          expect(await guard.executeAttachSplit(splitInput(owner), auth)).toEqual({
+            status: "applied",
+            value: expect.objectContaining({ kind: "split" }),
+          });
+          expect(observes).toBeGreaterThanOrEqual(2);
+        },
+        { observe: async () => observation251 },
+      );
+    });
+
+    it("admits a limited-use startup authority after a verified split", async () => {
+      await withOwner(
+        "limited-startup-",
+        async ({ owner }) => {
+          const runner = createSplitRunner();
+          const guard = createGuard(owner, runner);
+          const auth = limitedAuth(owner);
+          const split = await guard.executeAttachSplit(splitInput(owner), auth);
+          expect(split.status).toBe("applied");
+          const registry = createRootLaunchRegistry(owner);
+          const target = await registry.issue(
+            split,
+            {
+              sessionId: "child-session",
+              incarnation: 2,
+              location: { directory: "/work", workspaceID: null },
+            },
+            "launch-gen",
+          );
+          if (!target) throw new Error("target missing");
+          const authority = await registry.startupAuthority(target.launchId);
+          const command = buildPassiveTargetCommand(target);
+          if (!authority || !command) throw new Error("authority missing");
+          const request = {
+            kind: "run" as const,
+            paneId: target.pane.paneId,
+            command,
+            generation: owner.generation,
+          };
+          expect((await guard.executeStartup(request, authority, auth)).status).toBe("applied");
+          expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+        },
+        { observe: async () => observation251 },
+      );
+    });
+
+    it("keeps the captured limited-use decision when the caller mutates its auth afterwards", async () => {
+      await withOwner(
+        "limited-capture-",
+        async ({ owner }) => {
+          const guard = createGuard(owner, createSplitRunner());
+          const auth = limitedAuth(owner);
+          const pending = guard.executeAttachSplit(splitInput(owner), auth);
+          (auth as { limitedUseOptIn?: boolean }).limitedUseOptIn = false;
+          expect((await pending).status).toBe("applied");
+        },
+        { observe: async () => observation251 },
+      );
+    });
+
+    it("rejects limited-use mutations without the exact opt-in flag", async () => {
+      await withOwner(
+        "limited-optin-",
+        async ({ owner }) => {
+          const runner = vi.fn<Runner>(async () => {
+            throw new Error("must not dispatch");
+          });
+          const guard = createGuard(owner, runner);
+          const { limitedUseOptIn: _omitted, ...withoutFlag } = limitedAuth(owner);
+          expect(await guard.executeAttachSplit(splitInput(owner), withoutFlag)).toEqual({
+            status: "rejected",
+            reason: "auth-denied",
+          });
+          expect(
+            await guard.executeAttachSplit(splitInput(owner), limitedAuth(owner, { optIn: false })),
+          ).toEqual({ status: "rejected", reason: "auth-denied" });
+          expect(runner.mock.calls).toHaveLength(0);
+        },
+        { observe: async () => observation251 },
+      );
+    });
+
+    it("rejects limited-use mutations on invalid authentication evidence", async () => {
+      await withOwner(
+        "limited-evidence-",
+        async ({ owner }) => {
+          const runner = vi.fn<Runner>(async () => {
+            throw new Error("must not dispatch");
+          });
+          const guard = createGuard(owner, runner);
+          const cases = [
+            limitedAuth(owner, { optIn: true, version: "2.3.2" }),
+            limitedAuth(owner, { optIn: true, herdr: "0.9.3" }),
+            limitedAuth(owner, { optIn: true, credential: "missing" }),
+            limitedAuth(owner, { optIn: true, authentication: "failed" }),
+          ];
+          for (const auth of cases) {
+            expect(await guard.executeAttachSplit(splitInput(owner), auth)).toEqual({
+              status: "rejected",
+              reason: "auth-denied",
+            });
+          }
+          expect(runner.mock.calls).toHaveLength(0);
+        },
+        { observe: async () => observation251 },
+      );
+    });
+
+    it("rejects limited-use mutations when ownership validation fails", async () => {
+      let poisoned = false;
+      await withOwner(
+        "limited-owner-",
+        async ({ owner }) => {
+          // Acquisition is complete before `run` executes; only the validation
+          // reads below see a moved pane identity.
+          poisoned = true;
+          const runner = vi.fn<Runner>(async () => {
+            throw new Error("must not dispatch");
+          });
+          const guard = createGuard(owner, runner);
+          const result = await guard.executeAttachSplit(splitInput(owner), limitedAuth(owner));
+          expect(result.status).toBe("rejected");
+          if (result.status !== "rejected") throw new Error("unexpected status");
+          expect(result.reason).toBe("owner-invalid");
+          expect(runner.mock.calls).toHaveLength(0);
+        },
+        {
+          observe: async () =>
+            poisoned
+              ? { ...observation251, pane: { ...observation251.pane, paneId: "moved" } }
+              : observation251,
+        },
+      );
+    });
+
+    it("keeps the 2.4.2 candidate and approved-profile contracts unchanged", async () => {
+      await withOwner(
+        "limited-contract-",
+        async ({ owner }) => {
+          const runner = createSplitRunner();
+          const guard = createGuard(owner, runner);
+          expect(
+            await guard.executeAttachSplit(splitInput(owner), {
+              ...limitedAuth(owner),
+              profile: "candidate-a-local-service-2.4.2",
+            }),
+          ).toEqual({ status: "rejected", reason: "auth-denied" });
+          expect(runner.mock.calls).toHaveLength(0);
+        },
+        { observe: async () => observation251 },
+      );
+      await withOwner(
+        "limited-approved-",
+        async ({ owner }) => {
+          const guard = createGuard(owner, createSplitRunner());
+          const approved = await guard.executeAttachSplit(splitInput(owner), fixtureAuth(owner));
+          expect(approved.status).toBe("applied");
+        },
+        { observe: async () => observation232 },
+      );
+    });
+  },
+);
+
+/**
+ * Shared fixture for startup-authority command consistency: the authority record
+ * and the dispatched command must be built from the same env snapshot and
+ * diagnostic correlation, as the real attach path does.
+ */
+async function issueStartupFixture(
+  owner: Owner,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  diagnosticCorrelation?: {
+    readonly rootCorrelation: number;
+    readonly childCorrelation: number;
+  },
+) {
+  const runner = createSplitRunner();
+  const guard = createGuard(owner, runner);
+  const auth = limitedAuth(owner);
+  const split = await guard.executeAttachSplit(splitInput(owner), auth);
+  expect(split.status).toBe("applied");
+  const registry = createRootLaunchRegistry(owner);
+  const target = await registry.issue(
+    split,
+    {
+      sessionId: "child-session",
+      incarnation: 2,
+      location: { directory: "/work", workspaceID: null },
+    },
+    "launch-gen",
+  );
+  if (!target) throw new Error("target missing");
+  const authority = await registry.startupAuthority(
+    target.launchId,
+    environment,
+    diagnosticCorrelation,
+  );
+  const command = buildPassiveTargetCommand(target, environment, diagnosticCorrelation);
+  if (!authority || !command) throw new Error("authority missing");
+  return { runner, guard, auth, target, authority, command };
+}
+
+function startupRequest(
+  target: { readonly pane: { readonly paneId: string } },
+  command: string,
+  owner: Owner,
+) {
+  return {
+    kind: "run" as const,
+    paneId: target.pane.paneId,
+    command,
+    generation: owner.generation,
+  };
+}
+
+const debugEnvironment = { HERDR_CHILD_PANES_DEBUG: "1" };
+const startupCorrelation = { rootCorrelation: 1, childCorrelation: 4 };
+
+describe.skipIf(process.platform !== "linux")("startup authority command consistency", () => {
+  it("admits a debug-enabled correlated 2.5.1 startup built from the same command snapshot", async () => {
+    await withOwner(
+      "startup-debug-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          debugEnvironment,
+          startupCorrelation,
+        );
+        // The launched child command must carry the diagnostic correlation.
+        expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_ROOT=1");
+        expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_CHILD=4");
+        expect(
+          (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
+            .status,
+        ).toBe("applied");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+
+  it("rejects a dispatch command tampered after authority issuance", async () => {
+    await withOwner(
+      "startup-tamper-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          debugEnvironment,
+          startupCorrelation,
+        );
+        expect(
+          await guard.executeStartup(
+            startupRequest(target, `${command} echo tampered`, owner),
+            authority,
+            auth,
+          ),
+        ).toEqual({ status: "rejected", reason: "startup-invalid" });
+        expect(
+          (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
+            .status,
+        ).toBe("applied");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+
+  it("keeps the one-use startup authority consumed after a debug-enabled startup", async () => {
+    await withOwner(
+      "startup-replay-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          debugEnvironment,
+          startupCorrelation,
+        );
+        const request = startupRequest(target, command, owner);
+        expect((await guard.executeStartup(request, authority, auth)).status).toBe("applied");
+        expect(await guard.executeStartup(request, authority, auth)).toEqual({
+          status: "rejected",
+          reason: "startup-invalid",
+        });
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+
+  it("keeps the debug-disabled identical-command path working", async () => {
+    await withOwner(
+      "startup-plain-",
+      async ({ owner }) => {
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          process.env,
+        );
+        expect(command).not.toContain("HERDR_CHILD_PANES_DIAGNOSTIC_ROOT");
+        expect(
+          (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
+            .status,
+        ).toBe("applied");
+        expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
+      },
+      { observe: async () => observation251 },
+    );
+  });
+});

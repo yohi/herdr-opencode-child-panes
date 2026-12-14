@@ -184,7 +184,9 @@ export function createTargetGuardedHerdrClient(deps: {
         version: binding.server.version,
         canonicalUrl: binding.server.urls[0] ?? "",
       };
-      return checkAuthProfile(auth.profile, expected, await auth.observe()).allowed;
+      return checkAuthProfile(auth.profile, expected, await auth.observe(), {
+        limitedUseOptIn: auth.limitedUseOptIn,
+      }).allowed;
     } catch {
       return false;
     }
@@ -338,7 +340,11 @@ export function createTargetGuardedHerdrClient(deps: {
       // synchronously so a later mutation cannot change the matched target or
       // the dispatched content.
       const captured = structuredClone(input);
-      const capturedAuth = auth && { profile: auth.profile, observe: auth.observe };
+      const capturedAuth = auth && {
+        profile: auth.profile,
+        observe: auth.observe,
+        limitedUseOptIn: auth.limitedUseOptIn,
+      };
       if (stopping || !deps.owner.reserveRequest())
         return Promise.resolve({ status: "rejected", reason: "stopping" });
       const request = queue

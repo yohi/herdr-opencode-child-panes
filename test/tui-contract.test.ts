@@ -13,19 +13,24 @@ describe("OpenCode 2.3.2 TUI plugin contract", () => {
     expect(tuiPlugin).not.toHaveProperty("server");
   });
 
-  it("does nothing and holds nothing when the host prerequisites are absent", async () => {
+  it("reports missing Herdr environment without acquiring resources when prerequisites are absent", async () => {
     vi.stubEnv("HERDR_ENV", "");
     vi.stubEnv("HERDR_CHILD_PANES_PASSIVE", undefined as unknown as string);
     try {
       const accesses: string[] = [];
-      const context = new Proxy({} as Plugin.Context, {
+      const show = vi.fn();
+      const context = new Proxy({ ui: { toast: { show } } } as unknown as Plugin.Context, {
         get(_target, property) {
           accesses.push(String(property));
+          if (property === "ui") return _target.ui;
           throw new Error(`unexpected context access: ${String(property)}`);
         },
       });
       expect(await tuiPlugin.setup(context)).toBeUndefined();
-      expect(accesses).toEqual([]);
+      expect(accesses).toEqual(["ui"]);
+      expect(show).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "HerdrのRoot環境情報が不足しています。" }),
+      );
     } finally {
       vi.unstubAllEnvs();
     }

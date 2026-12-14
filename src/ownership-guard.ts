@@ -4,6 +4,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { createOwnerGeneration } from "./owner-generation.js";
 import { acquireOwnershipLock, acquireRecoveryScopeLock } from "./ownership-lock.js";
+import type { RuntimeDiagnostics } from "./runtime-diagnostics.js";
 
 export interface RootObservation {
   readonly server: {
@@ -90,6 +91,42 @@ function identity(value: RootObservation | undefined): string | undefined {
   }
 }
 
+function observationFailure(
+  expected: RootObservation,
+  current: RootObservation | undefined,
+):
+  | "server-mismatch"
+  | "route-changed"
+  | "session-mismatch"
+  | "pane-mismatch"
+  | "observation-unavailable" {
+  if (!current || identity(current) === undefined) return "observation-unavailable";
+  if (
+    current.server.pid !== expected.server.pid ||
+    current.server.version !== expected.server.version ||
+    current.server.urls[0] !== expected.server.urls[0]
+  )
+    return "server-mismatch";
+  if (current.route !== expected.route) return "route-changed";
+  if (
+    current.session.id !== expected.session.id ||
+    current.session.created !== expected.session.created ||
+    current.session.parent !== expected.session.parent
+  )
+    return "session-mismatch";
+  if (
+    current.pane.herdrSession !== expected.pane.herdrSession ||
+    current.pane.socketPath !== expected.pane.socketPath ||
+    current.pane.paneId !== expected.pane.paneId ||
+    current.pane.terminalId !== expected.pane.terminalId ||
+    current.pane.workspaceId !== expected.pane.workspaceId ||
+    current.pane.tabId !== expected.pane.tabId ||
+    current.passive !== expected.passive
+  )
+    return "pane-mismatch";
+  return "observation-unavailable";
+}
+
 /**
  * Canonical recovery root derived from a passwd-home anchor. Environment
  * overrides such as XDG_STATE_HOME or HOME are deliberately not consulted:
@@ -113,21 +150,32 @@ function passwdHome(): string | undefined {
 
 export async function acquireGuard(options: {
   readonly observe: ObserveRoot;
+  readonly diagnostics?: RuntimeDiagnostics;
   /** Test-only anchor override isolating markers from the real passwd home; product code must omit it. */
   readonly recoveryHome?: string | undefined;
 }) {
-  if (process.platform !== "linux" || typeof process.getuid !== "function") return;
+  if (process.platform !== "linux" || typeof process.getuid !== "function") {
+    options.diagnostics?.record("ownership.guard", "owner-not-acquired");
+    return;
+  }
   let observation: RootObservation | undefined;
   try {
     observation = await options.observe();
   } catch {
+    options.diagnostics?.record("root.observation", "unavailable");
     return;
   }
   const expected = identity(observation);
-  if (!observation || !expected) return;
+  if (!observation || !expected) {
+    options.diagnostics?.record("ownership.guard", "owner-not-acquired");
+    return;
+  }
   const lockedBinding = structuredClone(observation);
   const recoveryRoot = resolveRecoveryRoot(options.recoveryHome ?? passwdHome());
-  if (!recoveryRoot) return;
+  if (!recoveryRoot) {
+    options.diagnostics?.record("ownership.guard", "owner-not-acquired");
+    return;
+  }
   let directory: string;
   try {
     await mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
@@ -137,10 +185,13 @@ export async function acquireGuard(options: {
       stat.isSymbolicLink() ||
       stat.uid !== process.getuid() ||
       (stat.mode & 0o077) !== 0
-    )
+    ) {
+      options.diagnostics?.record("ownership.guard", "owner-not-acquired");
       return;
+    }
     directory = await realpath(recoveryRoot);
   } catch {
+    options.diagnostics?.record("ownership.guard", "owner-not-acquired");
     return;
   }
   const digest = createHash("sha256")
@@ -148,7 +199,11 @@ export async function acquireGuard(options: {
     .digest("hex");
   const markerPath = join(directory, `${digest}.json`);
   const recoveryLock = await acquireRecoveryScopeLock(observation.session.id);
-  if (!recoveryLock) return;
+  if (!recoveryLock) {
+    options.diagnostics?.record("ownership.guard", "recovery-lock-denied");
+    return;
+  }
+  options.diagnostics?.record("ownership.guard", "recovery-lock-acquired");
   const heldRecoveryLock = recoveryLock;
   const lock = await acquireOwnershipLock({
     server: {
@@ -159,9 +214,11 @@ export async function acquireGuard(options: {
     rootSessionId: observation.session.id,
   });
   if (!lock) {
+    options.diagnostics?.record("ownership.guard", "owner-lock-denied");
     await recoveryLock.release();
     return;
   }
+  options.diagnostics?.record("ownership.guard", "owner-lock-acquired");
   const ownedLock = lock;
   const generation = createOwnerGeneration();
   let inFlight = false;
@@ -176,6 +233,7 @@ export async function acquireGuard(options: {
     for (const path of [markerPath, `${markerPath}.clearing`]) {
       try {
         await lstat(path);
+        options.diagnostics?.record("ownership.guard", "marker-present");
         throw new Error("unresolved marker");
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
@@ -183,12 +241,19 @@ export async function acquireGuard(options: {
     }
     if (identity(await options.observe()) !== expected) throw new Error("identity changed");
   } catch {
+    options.diagnostics?.record("ownership.guard", "owner-not-acquired");
     await lock.release();
     await recoveryLock.release();
     return;
   }
+  options.diagnostics?.record("ownership.guard", "marker-absent");
+  options.diagnostics?.record("ownership.guard", "owner-acquired");
+  let validationRecorded = false;
   async function validate(requestGeneration: string = generation.id): Promise<boolean> {
-    if (requestGeneration !== generation.id) return false;
+    if (requestGeneration !== generation.id) {
+      options.diagnostics?.record("ownership.validation", "generation-revoked");
+      return false;
+    }
     if (
       released ||
       !ownedLock.isHeld() ||
@@ -196,30 +261,52 @@ export async function acquireGuard(options: {
       !generation.isCurrent(generation.id)
     ) {
       generation.revoke();
+      options.diagnostics?.record(
+        "ownership.validation",
+        !ownedLock.isHeld() || !heldRecoveryLock.isHeld() ? "lock-lost" : "generation-revoked",
+      );
       return false;
     }
+    let failure: string | undefined;
     try {
-      if (identity(await options.observe()) !== expected) throw new Error("identity changed");
+      const current = await options.observe();
+      if (identity(current) !== expected) {
+        failure = observationFailure(lockedBinding, current);
+        throw new Error("identity changed");
+      }
       if (dirty) {
         const parsed: unknown = JSON.parse(await readFile(markerPath, "utf8"));
-        if (JSON.stringify(parsed) !== JSON.stringify({ version: 1, generation: generation.id }))
+        if (JSON.stringify(parsed) !== JSON.stringify({ version: 1, generation: generation.id })) {
+          failure = "marker-changed";
           throw new Error("marker changed");
+        }
       } else {
         try {
           await lstat(markerPath);
+          failure = "marker-changed";
           throw new Error("unexpected marker");
         } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+            failure ??= "marker-changed";
+            throw error;
+          }
         }
       }
-      return (
+      const valid =
         !released &&
         ownedLock.isHeld() &&
         heldRecoveryLock.isHeld() &&
-        generation.isCurrent(requestGeneration)
-      );
+        generation.isCurrent(requestGeneration);
+      if (valid && !validationRecorded) {
+        validationRecorded = true;
+        options.diagnostics?.record("ownership.validation", "valid");
+      } else if (!valid) {
+        options.diagnostics?.record("ownership.validation", "invalid");
+      }
+      return valid;
     } catch {
       generation.revoke();
+      options.diagnostics?.record("ownership.validation", failure ?? "observation-unavailable");
       return false;
     }
   }

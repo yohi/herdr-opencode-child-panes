@@ -14,6 +14,8 @@ export interface AuthObservation {
 }
 export interface AuthRequest {
   readonly profile: string;
+  /** True only when the exact catalogued limited-use activation was selected. */
+  readonly limitedUseOptIn?: boolean;
   /** Fresh non-secret observations; product integration must obtain these from trusted sources. */
   readonly observe: () => Promise<AuthObservation | undefined>;
 }
@@ -26,9 +28,10 @@ export function checkAuthProfile(
   id: unknown,
   expected: AuthServer,
   observation: AuthObservation | undefined,
+  options: { readonly limitedUseOptIn?: boolean } = {},
 ): AuthDecision {
   try {
-    return evaluateAuthProfile(id, expected, observation);
+    return evaluateAuthProfile(id, expected, observation, options);
   } catch {
     return { allowed: false, reason: "auth-unknown" };
   }
@@ -38,11 +41,21 @@ function evaluateAuthProfile(
   id: unknown,
   expected: AuthServer,
   observation: AuthObservation | undefined,
+  options: { readonly limitedUseOptIn?: boolean },
 ): AuthDecision {
   const policy = lookupAuthPolicy(id);
-  if (!policy?.evidence.trim() || policy.verification !== "VERIFIED")
-    return { allowed: false, reason: "unverified" };
-  if (policy.adoption !== "APPROVED") return { allowed: false, reason: "not-approved" };
+  if (!policy?.evidence.trim()) return { allowed: false, reason: "unverified" };
+  const approved = policy.verification === "VERIFIED" && policy.adoption === "APPROVED";
+  const limitedUse =
+    id === "candidate-a-local-service-2.5.1" &&
+    policy.limitedUse === true &&
+    options.limitedUseOptIn === true;
+  if (policy.verification === "REJECTED" || (!approved && !limitedUse)) {
+    return {
+      allowed: false,
+      reason: policy.verification !== "VERIFIED" ? "unverified" : "not-approved",
+    };
+  }
   if (!observation) return { allowed: false, reason: "auth-unknown" };
   try {
     const url = new URL(expected.canonicalUrl);
