@@ -9,6 +9,7 @@ import { buildPassiveTargetCommand, encodePassiveTarget } from "../src/passive-t
 import { rootEvidenceSocketPath } from "../src/root-evidence.js";
 import { checkStartupAuthority } from "../src/root-launch.js";
 import type { RootRuntime } from "../src/root-runtime.js";
+import { createRuntimeDiagnostics } from "../src/runtime-diagnostics.js";
 import { setupTui } from "../src/tui-plugin.js";
 import { fixtureAuth } from "../test-support/auth-fixture.js";
 
@@ -629,16 +630,17 @@ async function attachChild(
     failInitialStatusWrite?: boolean;
     blockStatusWriteAt?: number;
     heartbeatMs?: number;
+    diagnostics?: ReturnType<typeof createRuntimeDiagnostics>;
     useProcessEnv?: boolean;
     defaultSession?: boolean;
     childSessionOverride?: string;
   } = {},
 ) {
   const h = await host();
-  const { root, runtimes } = await startRoot(
-    h,
-    options.defaultSession ? { env: { ...h.env, HERDR_SESSION: undefined } } : {},
-  );
+  const { root, runtimes } = await startRoot(h, {
+    ...(options.defaultSession ? { env: { ...h.env, HERDR_SESSION: undefined } } : {}),
+    ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
+  });
   const runtime = runtimes[0];
   const split = await runtime.guarded.executeAttachSplit(
     { kind: "split", paneId: "root", generation: runtime.owner.generation },
@@ -680,6 +682,7 @@ async function attachChild(
   const cleanup = await setupTui(childHost.ctx, {
     env: options.useProcessEnv ? process.env : childEnv,
     herdr: h.herdr,
+    ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
     pollMs: 20,
     heartbeatMs: options.heartbeatMs ?? 20,
     startManagement: childManagement,
@@ -689,6 +692,77 @@ async function attachChild(
 }
 
 describe("Passive child Native TUI wiring", () => {
+  it("records repeated Child heartbeats and Root acceptance, then rejects expired evidence", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "herdr-heartbeat-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const diagnostics = createRuntimeDiagnostics({ enabled: true, directory });
+    const { h, runtime, target, cleanup } = await attachChild({
+      diagnostics,
+      heartbeatMs: 30,
+    });
+
+    await vi.waitFor(async () => expect(await runtime.confirmLaunch(target.launchId)).toBe(true));
+    await vi.waitFor(async () =>
+      expect(await runtime.childEvidence(target.pane.paneId)).toBeDefined(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.waitFor(async () =>
+      expect(await runtime.childEvidence(target.pane.paneId)).toBeDefined(),
+    );
+
+    const statusEntry = [...h.stores.entries()].find(([key]) => key.endsWith("-status"));
+    if (!statusEntry) throw new Error("Child status storage was not created");
+    const statusState = statusEntry[1] as { value: Record<string, unknown> };
+    statusState.value = { ...statusState.value, expiresAt: Date.now() - 1 };
+    expect(await runtime.childEvidence(target.pane.paneId)).toBeUndefined();
+
+    await diagnostics.flush();
+    const records = (await readFile(join(directory, "runtime-diagnostics.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            event: string;
+            outcome: string;
+            timestamp: string;
+            childCorrelation?: number;
+            elapsedMs?: number;
+            ttlMs?: number;
+          },
+      );
+    const heartbeats = records.filter(
+      (record) => record.event === "child.heartbeat" && record.outcome === "active",
+    );
+    const rootPulses = records.filter(
+      (record) => record.event === "root.pulse" && record.outcome === "published",
+    );
+    const receipts = records.filter((record) => record.event === "child.evidence");
+
+    expect(heartbeats.length).toBeGreaterThanOrEqual(2);
+    const firstHeartbeat = heartbeats[0];
+    const secondHeartbeat = heartbeats[1];
+    if (!firstHeartbeat || !secondHeartbeat) throw new Error("Heartbeat records unavailable");
+    expect(firstHeartbeat.childCorrelation).toBeGreaterThan(0);
+    expect(secondHeartbeat.childCorrelation).toBe(firstHeartbeat.childCorrelation);
+    expect(secondHeartbeat.elapsedMs).toBeGreaterThanOrEqual(30);
+    expect(secondHeartbeat.ttlMs).toBe(5000);
+    expect(Date.parse(secondHeartbeat.timestamp)).toBeGreaterThan(
+      Date.parse(firstHeartbeat.timestamp),
+    );
+    expect(rootPulses.length).toBeGreaterThanOrEqual(2);
+    expect(rootPulses[1]?.elapsedMs).toBeGreaterThan(0);
+    expect(rootPulses[1]?.ttlMs).toBe(5000);
+    expect(
+      receipts.filter((record) => record.outcome === "accepted").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(receipts.at(-1)?.outcome).toBe("stale");
+    expect(receipts.at(-1)?.childCorrelation).toBe(firstHeartbeat.childCorrelation);
+    expect(JSON.stringify(records)).not.toContain("child-session-id");
+    expect(JSON.stringify(records)).not.toContain('"child"');
+    await cleanup?.();
+  });
+
   it("attaches a default-session Child with no HERDR_SESSION", async () => {
     const { runtime, target, childHost, childManagement } = await attachChild({
       defaultSession: true,

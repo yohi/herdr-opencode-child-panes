@@ -239,7 +239,13 @@ async function setupRoot(
   async function attempt(): Promise<void> {
     let failed = false;
     const owner = await passive.start({ observe, diagnostics }, async (acquired) => {
-      const controller = createRootRuntime({ owner: acquired, host: ctx, herdr, heartbeatMs });
+      const controller = createRootRuntime({
+        owner: acquired,
+        host: ctx,
+        herdr,
+        heartbeatMs,
+        diagnostics,
+      });
       const responder = await startRootEvidenceResponder({
         owner: acquired,
         registry: controller.registry,
@@ -429,6 +435,7 @@ async function setupPassiveChild(
   let timer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> = Promise.resolve();
   let heartbeat: Promise<ChildStatusPublishOutcome> | undefined;
+  let lastHeartbeatAt: number | undefined;
 
   const run = async () => {
     const result = await showExistingPassiveSession(attachInput);
@@ -451,6 +458,13 @@ async function setupPassiveChild(
       if (heartbeat) return heartbeat;
       const attempt = publishChildStatusOutcome(result, statusInput, channel.writeStatus).then(
         (outcome) => {
+          const observedAt = Date.now();
+          diagnostics?.record("child.heartbeat", outcome, {
+            ...diagnosticMetadata,
+            ...(lastHeartbeatAt === undefined ? {} : { elapsedMs: observedAt - lastHeartbeatAt }),
+            ttlMs: 5_000,
+          });
+          if (outcome === "active" || outcome === "route-only") lastHeartbeatAt = observedAt;
           if ((outcome === "cleared" || outcome === "failed") && timer !== undefined) {
             clearInterval(timer);
             timer = undefined;

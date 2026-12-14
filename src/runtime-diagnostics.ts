@@ -32,6 +32,10 @@ export type RuntimeDiagnosticEvent =
   | "guard.reason"
   | "management.start"
   | "event.subscription"
+  | "root.pulse"
+  | "child.heartbeat"
+  | "child.evidence"
+  | "child.lifecycle"
   | "event.received"
   | "event.normalization"
   | "event.processing"
@@ -142,6 +146,22 @@ const OUTCOMES: Readonly<Record<RuntimeDiagnosticEvent, readonly string[]>> = {
   ],
   "management.start": ["started", "denied", "stopped"],
   "event.subscription": ["started", "stopped", "failed"],
+  "root.pulse": ["published", "failed"],
+  "child.heartbeat": ["active", "route-only", "cleared", "failed"],
+  "child.evidence": ["accepted", "stale", "rejected"],
+  "child.lifecycle": [
+    "idle-timer-started",
+    "idle-timer-cancelled",
+    "idle-close-requested",
+    "idle-close-confirmed",
+    "idle-close-failed",
+    "deletion-close-confirmed",
+    "deletion-close-failed",
+    "idle-reopenable",
+    "deletion-closed",
+    "capacity-released",
+    "capacity-retained",
+  ],
   "event.received": [
     "session-created",
     "session-status",
@@ -229,6 +249,7 @@ export interface RuntimeDiagnostics {
       readonly childCorrelation?: number;
       readonly elapsedMs?: number;
       readonly count?: number;
+      readonly ttlMs?: number;
       readonly flag?: boolean;
     },
   ): void;
@@ -327,6 +348,11 @@ export function createRuntimeDiagnostics(options: {
           : {}),
         ...(Number.isFinite(metadata?.elapsedMs) ? { elapsedMs: metadata?.elapsedMs } : {}),
         ...(Number.isSafeInteger(metadata?.count) ? { count: metadata?.count } : {}),
+        ...(Number.isSafeInteger(metadata?.ttlMs) &&
+        (metadata?.ttlMs ?? 0) > 0 &&
+        (metadata?.ttlMs ?? 0) <= 30_000
+          ? { ttlMs: metadata?.ttlMs }
+          : {}),
         ...(typeof metadata?.flag === "boolean" ? { flag: metadata.flag } : {}),
       };
       const line = `${JSON.stringify(safe)}\n`;
