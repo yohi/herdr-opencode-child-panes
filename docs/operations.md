@@ -32,6 +32,15 @@ rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnos
 
 Do not delete the parent ownership/recovery state directory to clear diagnostics. Diagnostic write failures are intentionally ignored and do not block pane management.
 
+The allowlisted lifecycle events make Root and Child activity distinguishable:
+
+- `root.pulse` records Root Evidence Pulse publication or failure. Each record has a timestamp, the pulse TTL (`ttlMs: 5000`), and, after the first pulse, `elapsedMs` since the previous successful pulse.
+- `child.heartbeat` records a Child Status update as `active`, `route-only`, `cleared`, or `failed`. Successful status writes include their timestamp, TTL (`ttlMs: 5000`), and interval (`elapsedMs`) from the previous successful write.
+- `child.evidence` records Root acceptance (`accepted`), freshness rejection (`stale`), or another validation rejection (`rejected`) for the correlated Child.
+- `child.lifecycle` records idle timer start/cancellation, idle-close request/result, the resulting `reopenable` or `closed` state, and confirmed capacity release or retained capacity after close failure. `count` is the configured grace period for timer start and the number of managed capacity slots still used for capacity events.
+
+These records use only opaque numeric Child correlations; they do not include session IDs, pane IDs, or status payloads. Root pulses are not Child heartbeats. These diagnostics do not enable automatic idle close in the OpenCode 2.5.1 limited-use profile.
+
 ## Idle timeout behavior
 
 A child pane is closed after it has been idle for `HERDR_CHILD_PANES_IDLE_MS` milliseconds (default `10000`).

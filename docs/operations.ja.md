@@ -30,6 +30,15 @@ rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnos
 
 診断を消す目的で親の所有権／Recovery state Directoryを削除しないでください。診断の書き込み失敗は無視し、Pane管理を妨げません。
 
+許可リストに登録されたライフサイクルEventにより、RootとChildの動作を区別できます。
+
+- `root.pulse` はRoot Evidence Pulseの発行または失敗を記録します。各Recordには時刻、PulseのTTL（`ttlMs: 5000`）、2回目以降は前回成功したPulseからの経過時間（`elapsedMs`）を含みます。
+- `child.heartbeat` はChild Status更新を `active`、`route-only`、`cleared`、`failed` のいずれかで記録します。Status更新成功時は時刻、TTL（`ttlMs: 5000`）、前回成功した更新からの間隔（`elapsedMs`）を含みます。
+- `child.evidence` はRootによるChildの受理（`accepted`）、Freshness拒否（`stale`）、その他の検証拒否（`rejected`）を記録します。
+- `child.lifecycle` はアイドルTimerの開始／キャンセル、Idle Closeの要求／結果、`reopenable`／`closed`への状態遷移、確認済みCapacity解放、Close失敗後のCapacity保持を記録します。`count`はTimer開始時には設定Grace Period、Capacity Eventでは引き続き使用中の管理枠数を示します。
+
+これらのRecordで使うChild相関値は一時的な数値のみです。Session ID、Pane ID、StatusのPayloadは含まれません。Root PulseはChild Heartbeatとは別のEventです。この診断追加によってOpenCode 2.5.1限定利用で自動Idle Closeが有効になることはありません。
+
 ## アイドルタイムアウトの動作
 
 子ペインは、`HERDR_CHILD_PANES_IDLE_MS` ミリ秒（デフォルト `10000`）アイドル状態が続いた後に閉じられます。
