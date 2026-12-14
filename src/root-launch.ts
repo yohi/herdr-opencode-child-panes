@@ -332,6 +332,7 @@ export function createRootLaunchRegistry(owner: Owner) {
       diagnosticCorrelation?: {
         readonly rootCorrelation: number;
         readonly childCorrelation: number;
+        readonly runtimeInstanceId?: string;
       },
     ): Promise<StartupAuthority | undefined> {
       const target = await launchEvidence(launchId);

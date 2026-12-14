@@ -8,6 +8,7 @@ import {
 } from "./passive-target.js";
 import {
   DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_INSTANCE_ENV,
   DIAGNOSTIC_ROOT_CORRELATION_ENV,
 } from "./runtime-diagnostics.js";
 import { canonicalServerUrl } from "./server-url.js";
@@ -77,6 +78,7 @@ const CHILD_ENV_KEYS = [
   "HERDR_CHILD_PANES_DEBUG",
   DIAGNOSTIC_ROOT_CORRELATION_ENV,
   DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_INSTANCE_ENV,
   "HERDR_ENV",
   "HERDR_PANE_ID",
   "HERDR_SESSION",

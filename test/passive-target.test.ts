@@ -81,7 +81,11 @@ describe("non-secret passive target input", () => {
         HERDR_CHILD_PANES_DEBUG: "true",
         OPENCODE_PASSWORD: "must-not-propagate",
       },
-      { rootCorrelation: 11, childCorrelation: 3 },
+      {
+        rootCorrelation: 11,
+        childCorrelation: 3,
+        runtimeInstanceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      },
     );
     const rejected = boundary.buildPassiveTargetCommand(
       createPassiveTargetFixture(Date.now(), "/workspace/child"),
@@ -91,6 +95,9 @@ describe("non-secret passive target input", () => {
     expect(command).toContain("HERDR_CHILD_PANES_DEBUG='true' ");
     expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_ROOT=11 ");
     expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_CHILD=3 ");
+    expect(command).toContain(
+      "HERDR_CHILD_PANES_DIAGNOSTIC_INSTANCE='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' ",
+    );
     expect(rejected).not.toContain("HERDR_CHILD_PANES_DEBUG");
     expect(command).not.toContain("must-not-propagate");
   });

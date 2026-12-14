@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Plugin } from "@opencode/plugin/tui";
@@ -308,15 +308,14 @@ describe("Root Native TUI wiring", () => {
     const cleanup = await setupTui(root.ctx, { env: h.env, herdr: h.herdr, pollMs: 20 });
     if (cleanup) cleanups.push(cleanup);
 
-    const logPath = join(
+    const diagnosticsDirectory = join(
       h.home,
       ".local",
       "state",
       "opencode-herdr-child-panes",
       "diagnostics",
-      "runtime-diagnostics.jsonl",
     );
-    await expect(lstat(logPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(diagnosticsDirectory)).rejects.toMatchObject({ code: "ENOENT" });
     await cleanup?.();
   });
 
@@ -331,15 +330,21 @@ describe("Root Native TUI wiring", () => {
     if (cleanup) cleanups.push(cleanup);
 
     const directory = join(h.home, ".local", "state", "opencode-herdr-child-panes", "diagnostics");
-    const logPath = join(directory, "runtime-diagnostics.jsonl");
+    let logPath = "";
     await vi.waitFor(async () => {
+      const [instanceId] = await readdir(join(directory, "instances"));
+      logPath = join(directory, "instances", instanceId, "runtime-diagnostics.jsonl");
       const log = await readFile(logPath, "utf8");
-      expect(log).toContain('"event":"root.observation"');
+      expect(log).toContain('"event":"diagnostic.summary"');
+      expect(log).toContain('"category":"root.observation:route-session"');
       expect(log).toContain('"event":"ownership.guard"');
     });
     const log = await readFile(logPath, "utf8");
     expect(log).toContain('"event":"activation.setup"');
-    expect(log).toContain('"event":"root.observation"');
+    expect(log).toContain('"runtimeInstanceId":"');
+    expect(log).toContain('"processId":');
+    expect(log).toContain('"processStartedAt":"');
+    expect(log).toContain('"buildIdentity":"unknown"');
     expect(log).toContain('"event":"ownership.guard"');
     expect(log).not.toContain(h.rootId);
     expect(log).not.toContain("/work");
@@ -717,7 +722,7 @@ describe("Passive child Native TUI wiring", () => {
     expect(await runtime.childEvidence(target.pane.paneId)).toBeUndefined();
 
     await diagnostics.flush();
-    const records = (await readFile(join(directory, "runtime-diagnostics.jsonl"), "utf8"))
+    const records = (await readFile(diagnostics.path(), "utf8"))
       .trim()
       .split("\n")
       .map(
