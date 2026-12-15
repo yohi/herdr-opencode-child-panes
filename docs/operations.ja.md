@@ -107,6 +107,11 @@ Local Serviceでの新しい認証が必要です。既存のOwnership、Authori
 `src/lab-tui.ts`は`dist-lab/`へ別Buildされる未配布Lab用です。Packageの
 `./tui` Exportから選択されません。`HERDR_CHILD_PANES_LAB_IDLE_CLOSE`と
 `HERDR_RUNTIME_LAB_ID`はLab Entryに限定され、製品機能の有効化には使いません。
+Lab Entryの自動Idle Closeは、値が正確に`1`で有効なLab IDがある場合だけ有効です。
+Runtime Lab ImageにはBuild時のEntry ModeをLabelとして記録します。`start`は
+Container起動前にLabelを読み取り、欠落・未知・取得失敗・不一致を拒否します。
+このLabelが示すのはEntry Modeだけで、Artifact SHA-256やRuntime Build Identityの
+一致を証明するものではありません。
 
 候補Branchの隔離MAX=1評価は**PARTIAL**です。
 

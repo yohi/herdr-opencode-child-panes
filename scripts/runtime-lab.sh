@@ -5,6 +5,7 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 LAB_SOURCE="$REPO_ROOT/scripts/runtime-lab"
 BASE_IMAGE=${HERDR_RUNTIME_LAB_BASE_IMAGE:-herdr-opencode251-issue68:20261213-66e5760}
 ENTRY_MODE=${HERDR_RUNTIME_ENTRY:-lab}
+ENTRY_MODE_LABEL=org.herdr.runtime.entry
 case "$ENTRY_MODE" in
   lab)
     ENTRY_ARTIFACT=lab-tui.js
@@ -139,12 +140,13 @@ fs.writeFileSync(process.argv[2], `${JSON.stringify(manifest, null, 2)}\n`);
     "$LAB_SOURCE/event-observer.mjs" "$context/"
   cp "$LAB_SOURCE/provider/"*.mjs "$context/provider/"
   docker build --pull=false --network=none --tag "$image" \
+    --label "$ENTRY_MODE_LABEL=$ENTRY_MODE" \
     --build-arg "BASE_IMAGE=$BASE_IMAGE" "$context"
   printf 'lab_image=%s\nbuild_context=%s\nentry_mode=%s\n' "$image" "$context" "$ENTRY_MODE"
 }
 
 start_lab() {
-  local id image container
+  local id image container image_entry_mode
   local -a entry_environment=()
   id=$LAB_ID
   image=$(lab_image)
@@ -153,6 +155,22 @@ start_lab() {
     echo "Lab image is missing; run build first: $image" >&2
     return 1
   }
+  if ! image_entry_mode=$(docker image inspect \
+    --format "{{ index .Config.Labels \"$ENTRY_MODE_LABEL\" }}" "$image" 2>/dev/null); then
+    echo "Unable to inspect the Lab image entry mode; refusing to start." >&2
+    return 1
+  fi
+  case "$image_entry_mode" in
+    lab|product) ;;
+    *)
+      echo "Lab image has no valid entry mode identity; refusing to start." >&2
+      return 1
+      ;;
+  esac
+  if [[ "$image_entry_mode" != "$ENTRY_MODE" ]]; then
+    echo "Lab image entry mode mismatch (requested $ENTRY_MODE, image $image_entry_mode); refusing to start." >&2
+    return 1
+  fi
   if docker container inspect "$container" >/dev/null 2>&1; then
     echo "Lab container name already exists; refusing to reuse mutable state: $container" >&2
     return 1

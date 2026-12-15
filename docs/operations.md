@@ -111,6 +111,11 @@ entry remains a non-packaged Lab entry built into `dist-lab/`; it is not the
 product entry and cannot be selected through the package's `./tui` export.
 `HERDR_CHILD_PANES_LAB_IDLE_CLOSE` and `HERDR_RUNTIME_LAB_ID` remain scoped to
 that Lab entry and are not a product activation mechanism.
+The Lab entry enables automatic Idle Close only when the exact Lab opt-in is
+`1` and the Lab ID is valid. Runtime Lab images carry their build-time entry
+mode; `start` inspects that label and refuses missing, unknown, uninspectable,
+or mismatched identities before running a container. This label identifies only
+the entry mode, not the artifact SHA-256 or Runtime Build Identity.
 
 The single isolated MAX=1 evaluation for this candidate is **PARTIAL**:
 
@@ -190,7 +195,7 @@ The maximum number of concurrently managed child panes is controlled by `HERDR_C
 | Symptom | Check |
 | --- | --- |
 | No panes appear | `HERDR_ENV` and `HERDR_PANE_ID` are present; `HERDR_CHILD_PANES` is not disabled. |
-| 2.5.1 remains inactive | Use the exact `candidate-a-local-service-2.5.1` Profile and set both `HERDR_CHILD_PANES=true` and `HERDR_CHILD_PANES_LIMITED_USE=1`; inspect the startup toast. |
+| 2.5.1 remains inactive | Use the exact `candidate-a-local-service-2.5.1` Profile and explicitly enable `HERDR_CHILD_PANES` with `1`, `true`, or `yes` (without surrounding whitespace); inspect the startup toast. |
 | Pane opens but stays blank | `opencode` is on the `PATH` in the new pane; the OpenCode server is reachable. |
 | Too many panes | `HERDR_CHILD_PANES_MAX` value and active registered sessions with pane IDs. |
 | Idle panes stay open | `HERDR_CHILD_PANES_IDLE_MS`; whether active status keeps resetting the timer. |

@@ -72,7 +72,9 @@ describe("product authentication profiles", () => {
     ["Herdr version", { herdrVersion: "0.9.5" }],
     ["protocol", { protocolVersion: 23 }],
     ["credential", { credential: "missing" as const }],
+    ["unknown credential", { credential: "unknown" as const }],
     ["authentication", { authentication: "failed" as const }],
+    ["unknown authentication", { authentication: "unknown" as const }],
   ])("denies 2.5.1 authentication when %s does not match", (_name, mismatch) => {
     const candidateServer = {
       pid: 42,

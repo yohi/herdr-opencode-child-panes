@@ -899,11 +899,34 @@ describe("Native management opt-in and profile gating", () => {
     );
   });
 
+  it.each([
+    ["feature switch unset", undefined],
+    ["feature switch empty", ""],
+    ["feature switch invalid", "enabled"],
+    ["feature switch false", "false"],
+  ])("keeps 2.5.1 inactive when %s", async (_condition, enabled) => {
+    const w = await world({ version: "2.5.1" });
+    const { root } = await w.startRoot(
+      {},
+      {
+        ...(enabled === undefined ? {} : { HERDR_CHILD_PANES: enabled }),
+        HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
+      },
+    );
+    await settle(150);
+    expect(w.listeners.size).toBe(0);
+    expect(root.showToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Child Pane機能が無効です。" }),
+    );
+  });
+
   describe("approved 2.5.1 product-entry automatic Idle Close", () => {
     const approved = {
       HERDR_CHILD_PANES: "true",
       HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
       HERDR_CHILD_PANES_MAX: "1",
+      HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "0",
+      HERDR_RUNTIME_LAB_ID: "../not-a-lab-id",
     };
 
     async function attachFirstChild(w: Awaited<ReturnType<typeof world>>) {
@@ -938,6 +961,64 @@ describe("Native management opt-in and profile gating", () => {
       await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(2), { timeout: 3_000 });
       expect(w.mutations("pane split")).toHaveLength(2);
       expect(w.mutations("pane close")).toHaveLength(1);
+    });
+  });
+
+  describe("approved 2.5.1 Lab-entry automatic Idle Close", () => {
+    const approvedLab = {
+      HERDR_CHILD_PANES: "true",
+      HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
+      HERDR_CHILD_PANES_MAX: "1",
+    };
+
+    it.each([
+      ["unset", undefined, undefined],
+      ["zero", "0", undefined],
+      ["true", "true", undefined],
+      ["without Lab ID", "1", undefined],
+      ["invalid Lab ID", "1", "../invalid"],
+    ])("does not auto-close when Lab opt-in is %s", async (_condition, optIn, labId) => {
+      const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
+      await w.startRoot(
+        { labIdleCloseEntry: true },
+        {
+          ...approvedLab,
+          HERDR_CHILD_PANES_LAB_IDLE_CLOSE: optIn,
+          ...(labId === undefined ? {} : { HERDR_RUNTIME_LAB_ID: labId }),
+        },
+      );
+      await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+      w.created("child", w.rootId);
+      w.active("child");
+      await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), {
+        timeout: 3_000,
+      });
+      w.idle("child");
+      await settle(400);
+      expect(w.mutations("pane close")).toHaveLength(0);
+      expect(w.panes.has("child-pane-1")).toBe(true);
+    });
+
+    it("enables Lab auto-close only for exact opt-in and a valid Lab ID", async () => {
+      const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
+      await w.startRoot(
+        { labIdleCloseEntry: true },
+        {
+          ...approvedLab,
+          HERDR_RUNTIME_LAB_ID: "lab-entry-test",
+          HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1",
+        },
+      );
+      await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+      w.created("child", w.rootId);
+      w.active("child");
+      await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), {
+        timeout: 3_000,
+      });
+      w.idle("child");
+      await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), {
+        timeout: 3_000,
+      });
     });
   });
 
