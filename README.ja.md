@@ -1,11 +1,11 @@
 # herdr-opencode-child-panes
 
-> **バージョン方針:** **v1.x**はV1サポートブランチで保守します。v2.xで正式承認されたProfileはOpenCode **2.3.2**とHerdr **0.9.4**です。OpenCode **2.5.1**向けにはHerdr **0.9.4**／Protocol **22**限定の利用経路を準備中ですが、Catalogは未検証・未承認、Runtime受入は部分的で、自動Idle Closeは無効です。リリース済み**2.2.0**にはこの変更は含まれません。OpenCode 2.1.4以降の一般互換性も確認されていません。本番環境を更新しないでください。[V2移行メモ](docs/migration-v2.md)を参照。
+> **バージョン方針:** **v1.x**はV1サポートブランチで保守します。v2.xの承認済みProfileはOpenCode **2.3.2**とHerdr **0.9.4**です。Issue #68の候補BranchではOpenCode **2.5.1**／Herdr **0.9.4**／Protocol **22**の固定Catalogを`VERIFIED`／`APPROVED`としますが、`defaultEnabled: false`で、Human Ownerの最終承認は未完了です。Runtime受入は**PARTIAL**です。Child Aの正常Idle Closeと容量解放はPASS、Child BのAttachとRoot／他Paneの保全はUNKNOWNです。この候補は`master`にもリリース済み`2.2.0`にも含まれません。本番配備しないでください。[V2移行メモ](docs/migration-v2.md)を参照。
 
 [English](README.md)
 
 > [!IMPORTANT]
-> **ペイン管理はNative TUIプラグインを使いますが、一般的な本番利用は未承認です。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインAttachは行わず、移行警告のみを出力します。OpenCode 2.5.1限定経路は、変更を含むOwner承認済みPackage、固定Profileと環境変数の明示選択、一致する認証証拠が必要です。Catalogの`UNVERIFIED`／`NOT_APPROVED`、`defaultEnabled: false`、Runtime受入`PARTIAL`は維持し、自動Idle Closeは無効です。リリース済み2.2.0は対象外です。本番配備しないでください。[移行ガイド](docs/migration-v2.md#native-tui-plugin-opencode-232-and-251-limited-use)を参照してください。以下の歴史的な節は現在のセットアップ手順ではありません。
+> **ペイン管理はNative TUIプラグインを使いますが、一般的な本番利用は未承認です。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインAttachは行わず、移行警告のみを出力します。候補Branchでは`HERDR_CHILD_PANES=true`と`HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1`の明示指定、および一致する登録済みローカルServiceでの新しい認証確認が必要です。通常製品の`./tui` Entryでは設定猶予時間後に自動Idle Closeを行います。隔離Lab Entryは別の未配布Entryです。Runtime受入はPARTIALで最終判断はHuman Owner待ちです。同一OSユーザーからCredentialが見える残余リスクも残ります。候補を本番配備しないでください。[設定](docs/configuration.ja.md)、[運用](docs/operations.ja.md)、[移行ガイド](docs/migration-v2.md)を参照してください。以下の歴史的な節は現在のセットアップ手順ではありません。
 
 > [!NOTE]
 > この文書は [English version](README.md) の日本語訳です。

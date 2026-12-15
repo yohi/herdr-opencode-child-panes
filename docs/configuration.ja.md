@@ -6,7 +6,7 @@
 > この文書は [English version](../docs/configuration.md) の日本語訳です。
 > 内容に相違がある場合は、英語版を権威あるものとします。
 
-> **V2は一般的な本番利用を承認されていません。** 正式にCatalog承認されたProfileはOpenCode `2.3.2`のみです。OpenCode `2.5.1`にはHerdr `0.9.4`、Protocol `22`、Linux、同一ホスト・同一OSユーザー、登録済みローカルServiceに限定した別個の限定利用経路があります。Catalog状態は`UNVERIFIED/NOT_APPROVED`、`defaultEnabled: false`のままで、Runtime受入は`PARTIAL`です。Heartbeat継続性と正常Idle Close理由は不明なため、限定利用では自動Idle Closeを無効にします。リリース済み`2.2.0`にはこの変更は含まれません。
+> **V2は一般的な本番利用を承認されていません。** Issue #68の候補Branchでは、OpenCode `2.5.1`／Herdr `0.9.4`／Protocol `22`の固定Profileを`VERIFIED`／`APPROVED`としますが、`defaultEnabled: false`です。このPolicyは候補Branchだけにあり、`master`やリリース済み`2.2.0`には含まれず、Human Ownerの最終判断も未完了です。Runtime受入は**PARTIAL**です。Child Aの正常Idle Closeと容量解放はPASSですが、Child BのAttachとRoot／他Paneの保全はUNKNOWNです。明示選択した場合、通常製品の`./tui` Entryは猶予時間後に自動Idle Closeを実行します。本番承認ではありません。
 
 Native TUIのライフサイクル設定は環境変数から読み込まれます。不正な値は例外を投げずに文書化されたデフォルト値へフォールバックします。サーバープラグインエントリは退役しており、これらの設定を使用しません。Loaderの検証範囲、無効化・Rollback、実行時の前提条件については[getting-started.md](getting-started.md)を参照してください。
 
@@ -27,11 +27,11 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 | --- | --- | --- | --- |
 | `HERDR_CHILD_PANES` | `true` | `true`、`false`、`0`、`1`、`yes`、`no` | 追加のマスタースイッチです。falseとパースされる値でRootを無効化します。Fail-closedで無効にするには`false`にしますが、認証Profileを未設定にする代わりにはなりません。 |
 | `HERDR_CHILD_PANES_MAX` | `4` | 正の整数 | 同時に管理する子ペインの最大数。 |
-| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | 正の整数（ミリ秒） | 通常Profileでアイドルな子ペインを閉じるまでの猶予期間。2.5.1限定利用では自動Idle Closeが無効なため適用されません。 |
+| `HERDR_CHILD_PANES_IDLE_MS` | `10000` | 正の整数（ミリ秒） | 承認済みProfileでアイドルな子ペインを閉じるまでの猶予期間。このBranchで明示選択した2.5.1候補にも適用されます。 |
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`、`right`、`down` | 後方互換性のためにパースされます。固定レイアウトでは最初の子を右方向に、追加の子を右カラム内で下方向に分割するため、この値はレイアウトに影響しません。 |
-| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(未設定)_ | カタログに登録された認証Profile ID | Native TUI専用です。固定CatalogのProfileを選択し、Profileを承認する機能ではありません。2.5.1限定利用では`candidate-a-local-service-2.5.1`を指定します。 |
-| `HERDR_CHILD_PANES_LIMITED_USE` | _(未設定)_ | `1`のみ | `HERDR_CHILD_PANES=true`も明示された場合に限り、固定2.5.1限定利用を選択します。Catalog状態、認証、所有権、Executable Attestationは変更しません。他のProfileでは無視します。 |
-| `HERDR_CHILD_PANES_LAB_IDLE_CLOSE` | _(未設定)_ | `1`のみ | 隔離Runtime Lab専用Entry（`npm run build:lab`、配布対象外）でのみ有効です。限定利用かつ有効な`HERDR_RUNTIME_LAB_ID`がある場合に限り、自動Idle Closeを再有効化します。Closeは常にGuardの全検証を通ります。製品の`./tui` Entryはこの変数を無視します。本番用ではありません。 |
+| `HERDR_CHILD_PANES_AUTH_PROFILE` | _(未設定)_ | カタログに登録された認証Profile ID | Native TUI専用です。固定CatalogのProfileを選択し、設定から承認する機能ではありません。このBranchの2.5.1候補では`candidate-a-local-service-2.5.1`を指定します。 |
+| `HERDR_CHILD_PANES_LIMITED_USE` | _(未設定)_ | `1`のみ | 以前の固定2.5.1限定利用経路の旧選択値です。このBranchの承認済み2.5.1候補では不要です。Catalog、認証、所有権、Executable Attestationは変更しません。 |
+| `HERDR_CHILD_PANES_LAB_IDLE_CLOSE` | _(未設定)_ | `1`のみ | 配布対象外の隔離Runtime Lab Entry（`npm run build:lab`）専用です。通常製品の`./tui` Entryでは使用しません。製品のIdle Closeは選択Profileと`HERDR_CHILD_PANES_IDLE_MS`に従い、Closeは常にGuardの全検証を通ります。本番用ではありません。 |
 | `HERDR_CHILD_PANES_DEBUG` | `false` | `true`、`false`、`0`、`1`、`yes`、`no` | 値が前後に空白のない`true`、`1`、`yes`（大文字小文字を区別しない）の場合だけ、固定分類のRuntime診断を有効化します。 |
 
 ## フォールバック動作
@@ -47,8 +47,8 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 - Runtime診断は`HERDR_CHILD_PANES_DEBUG`を明示した場合だけ書き込みます。記録するのは固定Event／結果分類、一時的な数値相関値、経過時間、件数、真偽値です。Credential、Session ID、Pane ID、会話やToolの内容、任意Payload、例外文は記録しません。TUIのstdout／stderrにも出しません。
 - JSONLは`$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`に保存します。Directoryは`0700`、Fileは`0600`で作成し、所有者、権限、File形式、Symlinkの検査に失敗した場合は書き込みません。容量が1 MiBに達すると追記を停止します。再開するにはFileを削除してTUIを再起動してください。同じOSユーザーから読めるローカルFileであり、ローカルDiskを使用します。
 - 診断Logだけを削除する場合は`rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl"`を実行します。診断の後始末として親の所有権／Recovery state Directoryを削除しないでください。
-- 限定利用でも登録済みServiceの新鮮な認証証拠、正確なVersion一致、Root所有権再検証、対象Identity確認、Replay Protection、Child Executable Attestation、Guarded Rollbackを引き続き要求します。確認不能や失敗時はMutationを拒否します。
-- Child実行環境がLinux `/proc/<pid>/environ`で同一OSユーザーから見える残余Credentialリスクは残ります。限定Opt-inによって承認や低減はされません。
+- 2.5.1候補でも登録済みServiceの新しい認証証拠、正確なOpenCode／Herdr／Protocol一致、必須Credential、Root所有権再検証、対象Identity確認、Replay Protection、Child Executable Attestation、Guarded Rollbackを引き続き要求します。確認不能や失敗時はMutationを拒否します。
+- Child実行環境がLinux `/proc/<pid>/environ`で同一OSユーザーから見えるCredential残余リスクは残ります。明示選択によって承認・低減されません。
 
 ## 設定例
 
@@ -57,20 +57,20 @@ export HERDR_CHILD_PANES=false
 unset HERDR_CHILD_PANES_AUTH_PROFILE
 ```
 
-これは無効化する安全な設定例です。限定利用を停止するには、`HERDR_CHILD_PANES=false`にして、`HERDR_CHILD_PANES_LIMITED_USE`と`HERDR_CHILD_PANES_AUTH_PROFILE`を未設定にし、Root TUIを再起動します。Rollbackでは既存Child Paneを閉じません。所有権が独立して確認できるPane以外は手動で閉じないでください。未解決Recovery Markerを削除せず、無関係なSessionを終了しないでください。
+これは無効化する安全な設定例です。機能を停止するには、`HERDR_CHILD_PANES=false`にして、`HERDR_CHILD_PANES_AUTH_PROFILE`（および設定済みの旧`HERDR_CHILD_PANES_LIMITED_USE`）を未設定にし、Root TUIを再起動します。Rollbackでは既存Child Paneを閉じません。所有権が独立して確認できるPane以外は手動で閉じないでください。未解決Recovery Markerを削除せず、無関係なSessionを終了しないでください。
 
-## OpenCode 2.5.1限定利用
+## OpenCode 2.5.1候補の有効化（このBranchのみ）
 
-この経路を含む将来のOwner承認済みPlugin Releaseでのみ使用できます。リリース済み`2.2.0`には含まれません。
+Issue #68の候補Branchにある固定Policyは`VERIFIED`／`APPROVED`ですが、既定では無効です。このBranchは`master`でも公開Packageでもなく、Runtime受入はPARTIAL、Human Ownerの最終判断待ちです。リリース済み`2.2.0`には含まれません。本番へ配備しないでください。候補評価はLinux、同一ホスト・同一OSユーザー、登録済み認証Local Serviceに限定し、`MAX=1`を明示します。
 
 ```sh
 export HERDR_CHILD_PANES=true
 export HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1
-export HERDR_CHILD_PANES_LIMITED_USE=1
+export HERDR_CHILD_PANES_MAX=1
 ```
 
-TUIの`cli.json`にある`plugins`一覧でPackageのNative TUI Export (`./tui`)を登録します。退役済みServer Pluginには登録しないでください。Herdrは`HERDR_ENV`、`HERDR_PANE_ID`、`HERDR_SOCKET_PATH`を設定します。デフォルトSessionでは`HERDR_SESSION`が未設定でも正常です。対応条件はOpenCode `2.5.1`、Herdr `0.9.4`、Protocol `22`、Linux、同一ホスト・同一OSユーザー、認証済み登録ローカルServiceです。
+TUIの`cli.json`にある`plugins`一覧でPackageのNative TUI Export (`./tui`)を登録します。退役済みServer Pluginには登録しないでください。Herdrは`HERDR_ENV`、`HERDR_PANE_ID`、`HERDR_SOCKET_PATH`を設定します。デフォルトSessionでは`HERDR_SESSION`が未設定でも正常です。条件はOpenCode `2.5.1`、Herdr `0.9.4`、Protocol `22`、Linux、同一ホスト・同一OSユーザー、必須Credentialを伴う認証済み登録ローカルServiceです。
 
-Child Pane生成、Attach、Status表示、Guarded Rollback、Session削除確認後のGuarded Closeは利用できます。Heartbeatと正常Idle Closeの受入が未確定なため、自動Idle Closeは無効です。手動CloseはRegistryとPane数の不整合を招くため避けてください。TUIはProfile、Herdr環境、Version・認証、所有権、限定管理開始を非機密Toastで通知します。Toastがない場合はPlugin自体が未ロードの可能性もあります。
+通常製品EntryではChild Pane生成、Attach、Status表示、Guarded Rollback、Session削除確認後のGuarded Closeに加えて、自動Idle Closeも有効です。猶予時間は`HERDR_CHILD_PANES_IDLE_MS`で設定します。今回の隔離試行ではChild Aの正常Idle Closeと容量解放を確認しましたが、Child BのAttachとRoot／他Paneの保全はUNKNOWNです。結果全体はPARTIALです。TUIはProfile、Herdr環境、Version・認証、所有権、管理開始の状態を非機密Toastで通知します。Toastがない場合はPlugin自体が未ロードの可能性もあります。
 
-`UNVERIFIED`、`NOT_APPROVED`、`defaultEnabled: false`、Runtime `PARTIAL`は維持されています。正式受入や本番配備の承認ではありません。
+`defaultEnabled: false`は維持されています。`VERIFIED`／`APPROVED`はこの候補BranchのCatalog状態に限ります。Human Ownerの最終採用判断や本番配備の承認ではありません。Child BのAttachとRoot／他Paneの保全は未確認です。

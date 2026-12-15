@@ -78,9 +78,11 @@ export interface NativeManagementOptions {
   readonly profile: string;
   /** Set only for the catalogued 2.5.1 limited-use activation path. */
   readonly limitedUseOptIn?: boolean;
+  /** True only when invoked through the unshipped Runtime Lab entry. */
+  readonly labIdleCloseEntry?: boolean;
   /**
-   * Re-enables automatic Idle Close inside the limited-use policy. Only an
-   * isolated Runtime Lab may set it; every close still passes the full guard.
+   * Enables automatic Idle Close for the Lab entry after its explicit opt-in.
+   * Product entry behavior is independent; every close still passes the full guard.
    */
   readonly isolatedIdleClose?: boolean;
   /** Emits fixed, non-secret activation categories to the host UI. */
@@ -652,7 +654,7 @@ export function createNativeManagement(
       rollbackPane: adapters.rollbackPane,
       closeDeletedPane: adapters.closeDeletedPane,
       rebalance: adapters.rebalance,
-      automaticIdleClose: options.limitedUseOptIn !== true || options.isolatedIdleClose === true,
+      automaticIdleClose: options.labIdleCloseEntry !== true || options.isolatedIdleClose === true,
       diagnostics: options.diagnostics,
     });
 

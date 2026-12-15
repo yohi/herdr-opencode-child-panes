@@ -73,7 +73,7 @@ export interface TuiDependencies {
 
 /**
  * Pane management exists only for an explicit opt-in to an approved profile or the
- * fixed 2.5.1 limited-use policy. Anything else leaves the Root as a bare evidence
+ * fixed candidate activation policy. Anything else leaves the Root as a bare evidence
  * owner, and there is deliberately no fallback to any other attach path.
  */
 function resolveManagement(
@@ -87,12 +87,16 @@ function resolveManagement(
   const config = parseConfig(env);
   const limitedUseSelected =
     env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
-  const activation = resolveAuthActivation(profile, config.enabled, limitedUseSelected);
+  const activation = resolveAuthActivation(
+    profile,
+    activationEnabled(profile, env, config.enabled),
+    limitedUseSelected,
+  );
   if (!profile || activation.kind === "denied") return;
   const limitedUseOptIn = activation.kind === "limited";
   return createNativeManagement({
-    isolatedIdleClose:
-      limitedUseOptIn && deps.labIdleCloseEntry === true && isolatedIdleCloseSelected(env),
+    isolatedIdleClose: deps.labIdleCloseEntry === true && isolatedIdleCloseSelected(env),
+    labIdleCloseEntry: deps.labIdleCloseEntry === true,
     ctx,
     herdr,
     config,
@@ -106,11 +110,20 @@ function resolveManagement(
   });
 }
 
+function activationEnabled(
+  profile: string | undefined,
+  env: NodeJS.ProcessEnv,
+  fallback: boolean,
+): boolean {
+  return profile === "candidate-a-local-service-2.5.1"
+    ? explicitlyEnabled(env.HERDR_CHILD_PANES)
+    : fallback;
+}
+
 /**
- * Automatic Idle Close stays disabled in the limited-use policy. Only the isolated
- * Runtime Lab entry (`labIdleCloseEntry`) with a valid lab id plus an exact opt-in
- * value may enable it. This never relaxes a guard: every close still needs fresh
- * child evidence.
+ * The Lab entry needs its own valid Lab ID and exact opt-in for automatic Idle
+ * Close. Product entry policy is independent. Every close still needs fresh
+ * child evidence and the existing guards.
  */
 function isolatedIdleCloseSelected(env: NodeJS.ProcessEnv): boolean {
   return (
@@ -205,15 +218,16 @@ async function setupRoot(
     showActivationDiagnostic(ctx, "herdr-environment-missing");
     return;
   }
-  diagnostics?.record("activation.decision", config.enabled ? "enabled" : "disabled");
-  if (!config.enabled) {
+  const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
+  const isEnabled = activationEnabled(profile, env, config.enabled);
+  diagnostics?.record("activation.decision", isEnabled ? "enabled" : "disabled");
+  if (!isEnabled) {
     showActivationDiagnostic(ctx, "activation-disabled");
     return;
   }
-  const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
   const limitedUseSelected =
     env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
-  const activation = resolveAuthActivation(profile, config.enabled, limitedUseSelected);
+  const activation = resolveAuthActivation(profile, isEnabled, limitedUseSelected);
   diagnostics?.record(
     "activation.decision",
     activation.kind === "denied" ? activation.reason : activation.kind,

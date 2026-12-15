@@ -4,7 +4,23 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 LAB_SOURCE="$REPO_ROOT/scripts/runtime-lab"
 BASE_IMAGE=${HERDR_RUNTIME_LAB_BASE_IMAGE:-herdr-opencode251-issue68:20261213-66e5760}
-BUILD_DIR=${HERDR_RUNTIME_BUILD_DIR:-$REPO_ROOT/dist-lab}
+ENTRY_MODE=${HERDR_RUNTIME_ENTRY:-lab}
+ENTRY_MODE_LABEL=org.herdr.runtime.entry
+case "$ENTRY_MODE" in
+  lab)
+    ENTRY_ARTIFACT=lab-tui.js
+    DEFAULT_BUILD_DIR="$REPO_ROOT/dist-lab"
+    ;;
+  product)
+    ENTRY_ARTIFACT=tui.js
+    DEFAULT_BUILD_DIR="$REPO_ROOT/dist"
+    ;;
+  *)
+    echo "HERDR_RUNTIME_ENTRY must be 'lab' or 'product'." >&2
+    exit 2
+    ;;
+esac
+BUILD_DIR=${HERDR_RUNTIME_BUILD_DIR:-$DEFAULT_BUILD_DIR}
 LAB_ROOT=${HERDR_RUNTIME_LAB_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/runtime-labs}
 EVIDENCE_ROOT=${HERDR_RUNTIME_EVIDENCE_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/evidence}
 
@@ -21,7 +37,9 @@ Runtime Lab operations (set HERDR_RUNTIME_LAB_ID to a unique slug):
   scripts/runtime-lab.sh stop
   scripts/runtime-lab.sh cleanup
 
-Build input defaults to dist-lab/ (run `npm run build:lab`; it is never part of the package).
+Build input defaults to dist-lab/ (`npm run build:lab`). For formal-policy
+acceptance, set HERDR_RUNTIME_ENTRY=product to build dist/ with the normal
+./tui entry; this remains inside the isolated Runtime Lab.
 Evidence is copied out; no host directory is mounted into the Lab.
 EOF
 }
@@ -49,7 +67,7 @@ context_dir() {
 
 require_build() {
   local artifact
-  for artifact in lab-tui.js passive-launcher.js; do
+  for artifact in "$ENTRY_ARTIFACT" passive-launcher.js; do
     if [[ ! -f "$BUILD_DIR/$artifact" || -L "$BUILD_DIR/$artifact" ]]; then
       echo "missing isolated build artifact: $BUILD_DIR/$artifact" >&2
       return 1
@@ -84,7 +102,8 @@ preflight() {
     echo "Lab container name already exists; inspect or clean only this Lab: $container" >&2
     return 1
   fi
-  printf 'preflight=ready\nbase_image=%s\nbuild_dir=%s\n' "$BASE_IMAGE" "$BUILD_DIR"
+  printf 'preflight=ready\nbase_image=%s\nbuild_dir=%s\nentry_mode=%s\n' \
+    "$BASE_IMAGE" "$BUILD_DIR" "$ENTRY_MODE"
 }
 
 build_lab() {
@@ -105,24 +124,30 @@ build_lab() {
   mkdir -p "$context/plugin/dist" "$context/provider"
   cp "$LAB_SOURCE/Dockerfile" "$context/Dockerfile"
   # The Lab loads its own TUI entry; the product manifest still maps ./tui to tui.js.
-  node -e '
+  if [[ "$ENTRY_MODE" == lab ]]; then
+    node -e '
 const fs = require("node:fs");
 const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 manifest.exports["./tui"].default = "./dist/lab-tui.js";
 delete manifest.exports["./tui"].types;
 fs.writeFileSync(process.argv[2], `${JSON.stringify(manifest, null, 2)}\n`);
 ' "$REPO_ROOT/package.json" "$context/plugin/package.json"
+  else
+    cp "$REPO_ROOT/package.json" "$context/plugin/package.json"
+  fi
   cp "$BUILD_DIR/"*.js "$context/plugin/dist/"
   cp "$LAB_SOURCE/container-entrypoint.sh" "$LAB_SOURCE/root-shell.sh" \
     "$LAB_SOURCE/event-observer.mjs" "$context/"
   cp "$LAB_SOURCE/provider/"*.mjs "$context/provider/"
   docker build --pull=false --network=none --tag "$image" \
+    --label "$ENTRY_MODE_LABEL=$ENTRY_MODE" \
     --build-arg "BASE_IMAGE=$BASE_IMAGE" "$context"
-  printf 'lab_image=%s\nbuild_context=%s\n' "$image" "$context"
+  printf 'lab_image=%s\nbuild_context=%s\nentry_mode=%s\n' "$image" "$context" "$ENTRY_MODE"
 }
 
 start_lab() {
-  local id image container
+  local id image container image_entry_mode
+  local -a entry_environment=()
   id=$LAB_ID
   image=$(lab_image)
   container=$(lab_container)
@@ -130,9 +155,31 @@ start_lab() {
     echo "Lab image is missing; run build first: $image" >&2
     return 1
   }
+  if ! image_entry_mode=$(docker image inspect \
+    --format "{{ index .Config.Labels \"$ENTRY_MODE_LABEL\" }}" "$image" 2>/dev/null); then
+    echo "Unable to inspect the Lab image entry mode; refusing to start." >&2
+    return 1
+  fi
+  case "$image_entry_mode" in
+    lab|product) ;;
+    *)
+      echo "Lab image has no valid entry mode identity; refusing to start." >&2
+      return 1
+      ;;
+  esac
+  if [[ "$image_entry_mode" != "$ENTRY_MODE" ]]; then
+    echo "Lab image entry mode mismatch (requested $ENTRY_MODE, image $image_entry_mode); refusing to start." >&2
+    return 1
+  fi
   if docker container inspect "$container" >/dev/null 2>&1; then
     echo "Lab container name already exists; refusing to reuse mutable state: $container" >&2
     return 1
+  fi
+  if [[ "$ENTRY_MODE" == lab ]]; then
+    entry_environment=(
+      --env HERDR_CHILD_PANES_LIMITED_USE=1
+      --env "HERDR_CHILD_PANES_LAB_IDLE_CLOSE=${HERDR_CHILD_PANES_LAB_IDLE_CLOSE:-0}"
+    )
   fi
   docker run --detach --pull=never \
     --name "$container" \
@@ -154,9 +201,8 @@ start_lab() {
     --env HERDR_CONFIG_PATH=/home/issue68-lab/.config/herdr/config.toml \
     --env HERDR_CHILD_PANES=true \
     --env HERDR_CHILD_PANES_DEBUG=true \
-    --env HERDR_CHILD_PANES_LIMITED_USE=1 \
     --env HERDR_RUNTIME_LAB_ID="$id" \
-    --env HERDR_CHILD_PANES_LAB_IDLE_CLOSE="${HERDR_CHILD_PANES_LAB_IDLE_CLOSE:-0}" \
+    "${entry_environment[@]}" \
     --env HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1 \
     --env HERDR_CHILD_PANES_MAX="${HERDR_CHILD_PANES_MAX:-1}" \
     --env HERDR_CHILD_PANES_IDLE_MS="${HERDR_CHILD_PANES_IDLE_MS:-10000}" \

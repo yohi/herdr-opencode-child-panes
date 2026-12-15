@@ -16,18 +16,9 @@ describe("Candidate A authentication policy", () => {
     });
   });
 
-  it.each([
-    {
-      profileId: "candidate-a-local-service-2.4.2",
-      version: "2.4.2",
-      evidence: "2.4.2-host-child-flow-not-run",
-    },
-    {
-      profileId: "candidate-a-local-service-2.5.1",
-      version: "2.5.1",
-      evidence: "2.5.1-runtime-acceptance-pending",
-    },
-  ])("keeps $version isolated, unapproved and disabled", ({ profileId, version, evidence }) => {
+  it("keeps the 2.4.2 candidate unapproved and disabled", () => {
+    const profileId = "candidate-a-local-service-2.4.2";
+    const version = "2.4.2";
     const server = { pid: 42, version, canonicalUrl: "http://127.0.0.1:3000/" };
     const policy = lookupAuthPolicy(profileId);
     expect(policy).toEqual({
@@ -38,8 +29,7 @@ describe("Candidate A authentication policy", () => {
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
-      ...(profileId === "candidate-a-local-service-2.5.1" ? { limitedUse: true } : {}),
-      evidence,
+      evidence: "2.4.2-host-child-flow-not-run",
     });
     expect(Object.isFrozen(policy)).toBe(true);
     const observation = {
@@ -53,10 +43,42 @@ describe("Candidate A authentication policy", () => {
     expect(checkAuthProfile(profileId, server, observation).allowed).toBe(false);
   });
 
-  it("does not share policy objects between unapproved candidates", () => {
-    expect(lookupAuthPolicy("candidate-a-local-service-2.4.2")).not.toBe(
-      lookupAuthPolicy("candidate-a-local-service-2.5.1"),
+  it("records the 2.5.1 formal-adoption candidate without enabling it by default", () => {
+    const server = { pid: 42, version: "2.5.1", canonicalUrl: "http://127.0.0.1:3000/" };
+    const observation = {
+      server,
+      herdrVersion: "0.9.4",
+      protocolVersion: 22,
+      credential: "present" as const,
+      authentication: "authenticated" as const,
+    };
+    expect(lookupAuthPolicy("candidate-a-local-service-2.5.1")).toEqual({
+      verification: "VERIFIED",
+      adoption: "APPROVED",
+      opencodeVersion: "2.5.1",
+      herdrVersion: "0.9.4",
+      protocolVersion: 22,
+      credentialRequired: true,
+      defaultEnabled: false,
+      evidence: "issue-68-formal-adoption-candidate",
+    });
+    expect(checkAuthProfile("candidate-a-local-service-2.5.1", server, observation).allowed).toBe(
+      true,
     );
+  });
+
+  it("does not allow caller-provided activation or a disabled feature switch", () => {
+    expect(resolveAuthActivation(undefined, true, true)).toEqual({
+      kind: "denied",
+      reason: "profile-unset",
+    });
+    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", false, false)).toEqual({
+      kind: "denied",
+      reason: "activation-disabled",
+    });
+    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", true, false)).toEqual({
+      kind: "approved",
+    });
   });
 
   it("rejects the previously unsafe credential transports", () => {
@@ -78,7 +100,7 @@ describe("Candidate A authentication policy", () => {
     ).toBe(true);
   });
 
-  it("requires the exact opt-in and fixed 2.5.1 profile for limited activation", () => {
+  it("requires an explicitly selected catalog profile and preserves existing policy states", () => {
     expect(resolveAuthActivation(undefined, true, true)).toEqual({
       kind: "denied",
       reason: "profile-unset",
@@ -87,18 +109,14 @@ describe("Candidate A authentication policy", () => {
       kind: "denied",
       reason: "profile-invalid",
     });
-    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", true, false)).toEqual({
-      kind: "denied",
-      reason: "limited-use-not-selected",
-    });
-    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", false, true)).toEqual({
+    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", false, false)).toEqual({
       kind: "denied",
       reason: "activation-disabled",
     });
-    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", true, true)).toEqual({
-      kind: "limited",
+    expect(resolveAuthActivation("candidate-a-local-service-2.5.1", true, false)).toEqual({
+      kind: "approved",
     });
-    expect(resolveAuthActivation("candidate-a-local-service-2.4.2", true, true)).toEqual({
+    expect(resolveAuthActivation("candidate-a-local-service-2.4.2", true, false)).toEqual({
       kind: "denied",
       reason: "unapproved-profile",
     });

@@ -19,6 +19,67 @@ async function temporaryDirectory(): Promise<string> {
   return path;
 }
 
+async function runEntryIdentity(buildMode: string, startMode: string) {
+  const temporary = await temporaryDirectory();
+  const bin = join(temporary, "bin");
+  const build = join(temporary, "build");
+  const labRoot = join(temporary, "labs");
+  const state = join(temporary, "image-entry");
+  const runMarker = join(temporary, "docker-run-called");
+  await import("node:fs/promises").then(({ mkdir }) => Promise.all([mkdir(bin), mkdir(build)]));
+  await Promise.all([
+    writeFile(join(build, buildMode === "lab" ? "lab-tui.js" : "tui.js"), "export {};\n"),
+    writeFile(join(build, "passive-launcher.js"), "export {};\n"),
+  ]);
+  const fakeDocker = join(bin, "docker");
+  await writeFile(
+    fakeDocker,
+    `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  if [ "\${3:-}" = "--format" ]; then cat "${state}"; exit 0; fi
+  case "$3" in
+    herdr-opencode251-issue68:*) exit 0 ;;
+    herdr-opencode251-runtime-lab:*) [ -f "${state}" ] && exit 0 || exit 1 ;;
+    *) exit 1 ;;
+  esac
+fi
+if [ "$1" = "container" ] && [ "$2" = "inspect" ]; then exit 1; fi
+if [ "$1" = "build" ]; then
+  for arg in "$@"; do case "$arg" in org.herdr.runtime.entry=*) printf '%s' "\${arg#*=}" > "${state}" ;; esac; done
+  exit 0
+fi
+if [ "$1" = "run" ]; then : > "${runMarker}"; exit 0; fi
+if [ "$1" = "inspect" ]; then exit 0; fi
+exit 2
+`,
+  );
+  chmodSync(fakeDocker, 0o700);
+  const commonEnv = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HERDR_RUNTIME_LAB_ID: "entry-identity-test",
+    HERDR_RUNTIME_LAB_ROOT: labRoot,
+    HERDR_RUNTIME_BUILD_DIR: build,
+  };
+  const built = spawnSync("bash", ["scripts/runtime-lab.sh", "build"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    env: { ...commonEnv, HERDR_RUNTIME_ENTRY: buildMode },
+  });
+  const started = spawnSync("bash", ["scripts/runtime-lab.sh", "start"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    env: { ...commonEnv, HERDR_RUNTIME_ENTRY: startMode },
+  });
+  const ran = await import("node:fs/promises").then(({ access }) =>
+    access(runMarker).then(
+      () => true,
+      () => false,
+    ),
+  );
+  return { built, started, ran };
+}
+
 describe("runtime lab operations", () => {
   it("lists only the supported, scoped lab operations", () => {
     const result = spawnSync("bash", ["scripts/runtime-lab.sh", "help"], {
@@ -235,5 +296,141 @@ describe("runtime lab operations", () => {
       readFile(argumentsFile, "utf8"),
     );
     expect(dockerArguments).toContain("herdr-opencode251-runtime-lab-valid-lab_1");
+  });
+
+  it("builds the ordinary product TUI entry for an explicitly requested isolated trial", async () => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const build = join(temporary, "product-build");
+    const labRoot = join(temporary, "labs");
+    const evidenceRoot = join(temporary, "evidence");
+    const marker = join(temporary, "docker-build-called");
+    await import("node:fs/promises").then(({ mkdir }) => Promise.all([mkdir(bin), mkdir(build)]));
+    await Promise.all([
+      writeFile(join(build, "tui.js"), "export default {};\n"),
+      writeFile(join(build, "passive-launcher.js"), "export {};\n"),
+    ]);
+    const fakeDocker = join(bin, "docker");
+    await writeFile(
+      fakeDocker,
+      `#!/bin/sh
+if [ "$1" = "build" ]; then
+  : > "${marker}"
+  exit 0
+fi
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  case "$3" in
+    herdr-opencode251-issue68:*) exit 0 ;;
+    *) exit 1 ;;
+  esac
+fi
+if [ "$1" = "container" ] && [ "$2" = "inspect" ]; then exit 1; fi
+exit 2
+`,
+    );
+    chmodSync(fakeDocker, 0o700);
+
+    const result = spawnSync("bash", ["scripts/runtime-lab.sh", "build"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HERDR_RUNTIME_ENTRY: "product",
+        HERDR_RUNTIME_BUILD_DIR: build,
+        HERDR_RUNTIME_LAB_ID: "product-entry-test",
+        HERDR_RUNTIME_LAB_ROOT: labRoot,
+        HERDR_RUNTIME_EVIDENCE_ROOT: evidenceRoot,
+      },
+    });
+
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(
+      await import("node:fs/promises").then(({ access }) =>
+        access(marker).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    ).toBe(true);
+    const context = join(labRoot, "build-context-product-entry-test");
+    const manifest = JSON.parse(
+      await import("node:fs/promises").then(({ readFile }) =>
+        readFile(join(context, "plugin", "package.json"), "utf8"),
+      ),
+    ) as { exports: { "./tui": { default: string } } };
+    expect(manifest.exports["./tui"].default).toBe("./dist/tui.js");
+    expect(
+      await import("node:fs/promises").then(({ readdir }) =>
+        readdir(join(context, "plugin", "dist")),
+      ),
+    ).toEqual(["passive-launcher.js", "tui.js"]);
+  });
+
+  it.each([
+    ["lab", "product"],
+    ["product", "lab"],
+  ])("checks the %s to %s entry identity before Docker run", async (buildMode, startMode) => {
+    const { built, started, ran } = await runEntryIdentity(buildMode, startMode);
+    expect(built.status, `${built.stdout}\n${built.stderr}`).toBe(0);
+    if (buildMode === startMode) {
+      expect(started.status, `${started.stdout}\n${started.stderr}`).toBe(0);
+      expect(ran).toBe(true);
+    } else {
+      expect(started.status).not.toBe(0);
+      expect(`${started.stdout}\n${started.stderr}`).toContain("entry mode mismatch");
+      expect(ran).toBe(false);
+    }
+  });
+
+  it.each([
+    ["missing", "", 0],
+    ["unknown", "other", 0],
+    ["unavailable", "", 1],
+  ])("fails closed for %s image entry metadata", async (_condition, label, inspectFails) => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const runMarker = join(temporary, "docker-run-called");
+    await import("node:fs/promises").then(({ mkdir }) => mkdir(bin));
+    const fakeDocker = join(bin, "docker");
+    await writeFile(
+      fakeDocker,
+      `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  if [ "\${3:-}" = "--format" ]; then
+    [ "${inspectFails}" = "1" ] && exit 1
+    printf '%s' "${label}"
+    exit 0
+  fi
+  exit 0
+fi
+if [ "$1" = "container" ] && [ "$2" = "inspect" ]; then exit 1; fi
+if [ "$1" = "run" ]; then : > "${runMarker}"; exit 0; fi
+exit 2
+`,
+    );
+    chmodSync(fakeDocker, 0o700);
+
+    const result = spawnSync("bash", ["scripts/runtime-lab.sh", "start"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HERDR_RUNTIME_ENTRY: "lab",
+        HERDR_RUNTIME_LAB_ID: "missing-identity-test",
+      },
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toContain("entry mode");
+    expect(
+      await import("node:fs/promises").then(({ access }) =>
+        access(runMarker).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    ).toBe(false);
   });
 });
