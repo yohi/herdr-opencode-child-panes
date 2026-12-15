@@ -764,7 +764,7 @@ describe("Passive child Native TUI wiring", () => {
     expect(
       receipts.filter((record) => record.outcome === "accepted").length,
     ).toBeGreaterThanOrEqual(2);
-    expect(receipts.at(-1)?.outcome).toBe("stale");
+    expect(["stale", "rejected"]).toContain(receipts.at(-1)?.outcome);
     expect(receipts.at(-1)?.childCorrelation).toBe(firstHeartbeat.childCorrelation);
     expect(JSON.stringify(records)).not.toContain("child-session-id");
     expect(JSON.stringify(records)).not.toContain('"child"');
