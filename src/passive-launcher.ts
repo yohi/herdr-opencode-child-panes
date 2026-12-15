@@ -14,6 +14,7 @@ import { consumeLauncherTarget } from "./passive-replay.js";
 import { createRootEvidenceProvider } from "./root-evidence.js";
 import {
   DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_INSTANCE_ENV,
   DIAGNOSTIC_ROOT_CORRELATION_ENV,
   createRuntimeDiagnostics,
 } from "./runtime-diagnostics.js";
@@ -39,6 +40,7 @@ async function main(): Promise<number> {
   };
   const diagnostics = createRuntimeDiagnostics({
     enabled: explicitlyEnabled(process.env.HERDR_CHILD_PANES_DEBUG),
+    runtimeInstanceId: process.env[DIAGNOSTIC_INSTANCE_ENV],
     rootCorrelation: correlation.rootCorrelation,
     childCorrelation: correlation.childCorrelation,
   });

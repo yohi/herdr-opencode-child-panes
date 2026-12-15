@@ -722,7 +722,7 @@ describe("Native TUI child pane management (product entry)", () => {
 
   it("stops subscriptions and orchestration on dispose without closing panes", async () => {
     const w = await world();
-    const { cleanup } = await w.startRoot();
+    const { cleanup } = await w.startRoot({}, { HERDR_CHILD_PANES_IDLE_MS: "10000" });
     await vi.waitFor(() => expect(w.listeners.size).toBe(1));
     w.created("child", w.rootId);
     w.active("child");

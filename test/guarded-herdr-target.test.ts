@@ -1104,6 +1104,7 @@ async function issueStartupFixture(
   diagnosticCorrelation?: {
     readonly rootCorrelation: number;
     readonly childCorrelation: number;
+    readonly runtimeInstanceId?: string;
   },
 ) {
   const runner = createSplitRunner();
@@ -1146,7 +1147,11 @@ function startupRequest(
 }
 
 const debugEnvironment = { HERDR_CHILD_PANES_DEBUG: "1" };
-const startupCorrelation = { rootCorrelation: 1, childCorrelation: 4 };
+const startupCorrelation = {
+  rootCorrelation: 1,
+  childCorrelation: 4,
+  runtimeInstanceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+};
 
 describe.skipIf(process.platform !== "linux")("startup authority command consistency", () => {
   it("admits a debug-enabled correlated 2.5.1 startup built from the same command snapshot", async () => {
@@ -1161,6 +1166,9 @@ describe.skipIf(process.platform !== "linux")("startup authority command consist
         // The launched child command must carry the diagnostic correlation.
         expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_ROOT=1");
         expect(command).toContain("HERDR_CHILD_PANES_DIAGNOSTIC_CHILD=4");
+        expect(command).toContain(
+          "HERDR_CHILD_PANES_DIAGNOSTIC_INSTANCE='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'",
+        );
         expect(
           (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
             .status,

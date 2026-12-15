@@ -193,6 +193,72 @@ describe("limited-use idle close policy", () => {
   });
 });
 
+describe("runtime lifecycle diagnostics", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("records idle timer cancellation, guarded close, registry transition, and capacity release", async () => {
+    const records: Array<{
+      event: string;
+      outcome: string;
+      childCorrelation?: number;
+      count?: number;
+    }> = [];
+    const diagnostics: RuntimeDiagnostics & { records: typeof records } = {
+      records,
+      record(event, outcome, metadata) {
+        records.push({
+          event,
+          outcome,
+          ...(metadata?.childCorrelation === undefined
+            ? {}
+            : { childCorrelation: metadata.childCorrelation }),
+          ...(metadata?.count === undefined ? {} : { count: metadata.count }),
+        });
+      },
+      correlateChild: () => 3,
+      rootCorrelation: () => 1,
+      isEnabled: () => true,
+      flush: async () => {},
+      path: () => "",
+    };
+    const fixture = createFixture({ idleGraceMs: 1000, maxPanes: 1 }, { diagnostics });
+    await attachChild(fixture);
+
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(statusEvent(CHILD_ID, "active"));
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("attached");
+    expect(fixture.registry.paneCapacityCount()).toBe(1);
+
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("reopenable");
+    expect(fixture.registry.paneCapacityCount()).toBe(0);
+    expect(
+      records
+        .filter((record) => record.event === "child.lifecycle")
+        .map((record) => record.outcome),
+    ).toContain("idle-timer-cancelled");
+    expect(records.map((record) => record.outcome)).toContain("idle-close-confirmed");
+    expect(records.map((record) => record.outcome)).toContain("idle-reopenable");
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        event: "child.lifecycle",
+        outcome: "capacity-released",
+        childCorrelation: 3,
+        count: 0,
+      }),
+    );
+    await fixture.orchestrator.dispose();
+  });
+});
+
 describe("runtime diagnostic correlation", () => {
   it("correlates activity-before-registration through split and attach without session identifiers", async () => {
     const records: Array<{

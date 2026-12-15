@@ -428,6 +428,7 @@ export function createGuardedAdapters(input: {
           ? {
               rootCorrelation: input.diagnostics.rootCorrelation(),
               childCorrelation: correlation.childCorrelation ?? 0,
+              runtimeInstanceId: input.diagnostics.instanceId?.(),
             }
           : undefined;
         const authority = await runtime.registry.startupAuthority(

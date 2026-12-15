@@ -7,6 +7,7 @@ import type { MutationResult } from "./mutation-result.js";
 import type { acquireGuard } from "./ownership-guard.js";
 import {
   DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_INSTANCE_ENV,
   DIAGNOSTIC_ROOT_CORRELATION_ENV,
 } from "./runtime-diagnostics.js";
 import { quoteShell } from "./shell-quote.js";
@@ -218,6 +219,7 @@ export function buildPassiveTargetCommand(
   diagnosticCorrelation?: {
     readonly rootCorrelation: number;
     readonly childCorrelation: number;
+    readonly runtimeInstanceId?: string;
   },
 ): string | undefined {
   const encoded = encodePassiveTarget(target);
@@ -252,6 +254,15 @@ export function buildPassiveTargetCommand(
       `${DIAGNOSTIC_ROOT_CORRELATION_ENV}=${diagnosticCorrelation.rootCorrelation}`,
       `${DIAGNOSTIC_CHILD_CORRELATION_ENV}=${diagnosticCorrelation.childCorrelation}`,
     );
+    if (
+      diagnosticCorrelation.runtimeInstanceId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        diagnosticCorrelation.runtimeInstanceId,
+      )
+    )
+      runtimeEnvironment.push(
+        `${DIAGNOSTIC_INSTANCE_ENV}=${quoteShell(diagnosticCorrelation.runtimeInstanceId)}`,
+      );
   }
   const prefix = runtimeEnvironment.length > 0 ? `${runtimeEnvironment.join(" ")} ` : "";
   return `${prefix}HERDR_CHILD_PANES_PASSIVE=1 HERDR_CHILD_PANES_TARGET=${quoteShell(encoded)} node ${quoteShell(passiveLauncherPath)}`;

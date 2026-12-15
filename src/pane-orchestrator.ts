@@ -216,17 +216,23 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     if (childPaneId !== undefined) {
       removeChildPaneId(childPaneId);
       registry.releasePaneCapacity(childPaneId);
+      diagnostics?.record("child.lifecycle", "capacity-released", {
+        ...childCorrelation(sessionId),
+        count: registry.paneCapacityCount(),
+      });
     }
     registry.clearPaneId(sessionId);
     const current = registry.get(sessionId);
     if (current?.closeReason === "deleted") {
       registry.transitionTo(sessionId, "closed");
       registry.clearCloseMetadata(sessionId);
+      diagnostics?.record("child.lifecycle", "deletion-closed", childCorrelation(sessionId));
       return false;
     }
     const reopenRequested = current?.reopenRequested ?? false;
     registry.transitionTo(sessionId, "reopenable");
     registry.clearCloseMetadata(sessionId);
+    diagnostics?.record("child.lifecycle", "idle-reopenable", childCorrelation(sessionId));
     logger.info("idle-closed child became reopenable", { sessionId });
     return reopenRequested;
   }
@@ -463,6 +469,11 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         ? await closeDeletedPane(childPaneId, sessionId)
         : await herdrClient.closePane(childPaneId);
       if (closed) {
+        diagnostics?.record(
+          "child.lifecycle",
+          deleted ? "deletion-close-confirmed" : "idle-close-confirmed",
+          childCorrelation(sessionId),
+        );
         const reopenRequested = finalizeSuccessfulClose(sessionId, childPaneId);
         logger.info("Child pane closed", { sessionId, paneId: childPaneId });
         if (reopenRequested) {
@@ -481,6 +492,15 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         continue;
       }
       if (attempt >= retries) {
+        diagnostics?.record(
+          "child.lifecycle",
+          deleted ? "deletion-close-failed" : "idle-close-failed",
+          childCorrelation(sessionId),
+        );
+        diagnostics?.record("child.lifecycle", "capacity-retained", {
+          ...childCorrelation(sessionId),
+          count: registry.paneCapacityCount(),
+        });
         fail(sessionId, "close_failed");
         return;
       }
@@ -633,8 +653,12 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   }
 
   function resumeFromIdlePending(sessionId: string): void {
+    const timerWasPending = registry.getTimer(sessionId) !== undefined;
     registry.clearTimer(sessionId);
     registry.transitionTo(sessionId, "attached");
+    if (timerWasPending) {
+      diagnostics?.record("child.lifecycle", "idle-timer-cancelled", childCorrelation(sessionId));
+    }
     logger.debug("Child session resumed from idle", { sessionId });
   }
 
@@ -732,6 +756,10 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       void closeAfterIdleGrace(sessionId);
     }, config.idleGraceMs);
     registry.setTimer(sessionId, timer);
+    diagnostics?.record("child.lifecycle", "idle-timer-started", {
+      ...childCorrelation(sessionId),
+      count: config.idleGraceMs,
+    });
   }
 
   /**
@@ -754,6 +782,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     // flip `reopenRequested` while the Herdr close is in flight.
     registry.setCloseReason(sessionId, "idle");
     registry.setReopenRequested(sessionId, false);
+    diagnostics?.record("child.lifecycle", "idle-close-requested", childCorrelation(sessionId));
     const childPaneId = session.paneId;
     if (childPaneId === undefined || childPaneId === paneId) {
       // Nothing to clean up, or the only known pane is the caller pane itself.

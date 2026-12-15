@@ -192,7 +192,9 @@ export function createRootLaunchRegistry(owner: Owner) {
       paneId: string,
       readStatus: () => Promise<unknown>,
       observations: Omit<TargetObservationInput, "encoded" | "launchEvidence">,
+      report?: (outcome: "accepted" | "stale" | "rejected") => void,
     ): Promise<ChildEvidence | undefined> {
+      let outcome: "accepted" | "stale" | "rejected" = "rejected";
       try {
         const matches = [...records.values()].filter(
           (record) => record.pane.paneId === paneId && confirmed.has(record.launchId),
@@ -216,14 +218,16 @@ export function createRootLaunchRegistry(owner: Owner) {
           !Number.isFinite(item.observedAt) ||
           typeof item.expiresAt !== "number" ||
           !Number.isFinite(item.expiresAt) ||
-          item.observedAt < record.issuedAt ||
-          item.observedAt > Date.now() + 5_000 ||
-          item.expiresAt <= Date.now() ||
-          item.expiresAt > Date.now() + 5_000 ||
           item.expiresAt <= item.observedAt ||
           item.expiresAt - item.observedAt > 5_000
         )
           return;
+        const observedAt = Date.now();
+        if (item.observedAt < record.issuedAt || item.expiresAt <= observedAt) {
+          outcome = "stale";
+          return;
+        }
+        if (item.observedAt > observedAt + 5_000 || item.expiresAt > observedAt + 5_000) return;
         const input: TargetObservationInput = {
           ...observations,
           encoded: JSON.stringify(record),
@@ -237,6 +241,7 @@ export function createRootLaunchRegistry(owner: Owner) {
           item.expiresAt <= Date.now()
         )
           return;
+        outcome = "accepted";
         return {
           rootSessionId: record.root.sessionId,
           rootIncarnation: record.root.incarnation,
@@ -260,6 +265,12 @@ export function createRootLaunchRegistry(owner: Owner) {
         };
       } catch {
         return;
+      } finally {
+        try {
+          report?.(outcome);
+        } catch {
+          /* Diagnostics never influence evidence acceptance. */
+        }
       }
     },
     /** A short-lived route hint used only to veto deletion cleanup after reassignment. */
@@ -321,6 +332,7 @@ export function createRootLaunchRegistry(owner: Owner) {
       diagnosticCorrelation?: {
         readonly rootCorrelation: number;
         readonly childCorrelation: number;
+        readonly runtimeInstanceId?: string;
       },
     ): Promise<StartupAuthority | undefined> {
       const target = await launchEvidence(launchId);

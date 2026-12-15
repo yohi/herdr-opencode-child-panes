@@ -16,12 +16,14 @@ import {
   showExistingPassiveSession,
 } from "./passive-existing.js";
 import { decodePassiveTarget } from "./passive-target.js";
+import { loadedPluginBuildIdentity } from "./plugin-build-identity.js";
 import { createDefaultRootAuthObservation } from "./root-auth-observation.js";
 import { createRootEvidenceProvider, startRootEvidenceResponder } from "./root-evidence.js";
 import { createRootObserver } from "./root-observer.js";
 import { type RootRuntime, type RootRuntimeController, createRootRuntime } from "./root-runtime.js";
 import {
   DIAGNOSTIC_CHILD_CORRELATION_ENV,
+  DIAGNOSTIC_INSTANCE_ENV,
   DIAGNOSTIC_ROOT_CORRELATION_ENV,
   type RuntimeDiagnostics,
   createRuntimeDiagnostics,
@@ -35,11 +37,13 @@ type Management = void | (() => void | Promise<void>);
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_HEARTBEAT_MS = 2_000;
 const DEFAULT_RETRY_MS = 5_000;
+const LOADED_PLUGIN_BUILD_IDENTITY = loadedPluginBuildIdentity(import.meta.url);
 
 export interface TuiDependencies {
   readonly env?: NodeJS.ProcessEnv;
   readonly herdr?: TypedClient;
   readonly diagnostics?: RuntimeDiagnostics;
+  readonly buildIdentity?: string;
   /** Root supervision interval: owner revalidation and (re)acquisition. */
   readonly pollMs?: number;
   /** Evidence/status pulse interval; the 5 s pulse TTL bounds staleness. */
@@ -136,6 +140,9 @@ export async function setupTui(
     const env = deps.env ?? process.env;
     diagnostics ??= createRuntimeDiagnostics({
       enabled: explicitlyEnabled(env.HERDR_CHILD_PANES_DEBUG),
+      runtimeInstanceId:
+        env.HERDR_CHILD_PANES_PASSIVE === "1" ? env[DIAGNOSTIC_INSTANCE_ENV] : undefined,
+      buildIdentity: deps.buildIdentity ?? LOADED_PLUGIN_BUILD_IDENTITY,
       rootCorrelation: diagnosticCorrelation(env[DIAGNOSTIC_ROOT_CORRELATION_ENV]),
       childCorrelation: diagnosticCorrelation(env[DIAGNOSTIC_CHILD_CORRELATION_ENV]),
     });
@@ -239,7 +246,13 @@ async function setupRoot(
   async function attempt(): Promise<void> {
     let failed = false;
     const owner = await passive.start({ observe, diagnostics }, async (acquired) => {
-      const controller = createRootRuntime({ owner: acquired, host: ctx, herdr, heartbeatMs });
+      const controller = createRootRuntime({
+        owner: acquired,
+        host: ctx,
+        herdr,
+        heartbeatMs,
+        diagnostics,
+      });
       const responder = await startRootEvidenceResponder({
         owner: acquired,
         registry: controller.registry,
@@ -429,6 +442,7 @@ async function setupPassiveChild(
   let timer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> = Promise.resolve();
   let heartbeat: Promise<ChildStatusPublishOutcome> | undefined;
+  let lastHeartbeatAt: number | undefined;
 
   const run = async () => {
     const result = await showExistingPassiveSession(attachInput);
@@ -451,6 +465,13 @@ async function setupPassiveChild(
       if (heartbeat) return heartbeat;
       const attempt = publishChildStatusOutcome(result, statusInput, channel.writeStatus).then(
         (outcome) => {
+          const observedAt = Date.now();
+          diagnostics?.record("child.heartbeat", outcome, {
+            ...diagnosticMetadata,
+            ...(lastHeartbeatAt === undefined ? {} : { elapsedMs: observedAt - lastHeartbeatAt }),
+            ttlMs: 5_000,
+          });
+          if (outcome === "active" || outcome === "route-only") lastHeartbeatAt = observedAt;
           if ((outcome === "cleared" || outcome === "failed") && timer !== undefined) {
             clearInterval(timer);
             timer = undefined;

@@ -42,6 +42,7 @@ describe("Candidate A passive child launch planning", () => {
         ...parentEnv,
         HERDR_SESSION: undefined,
         HERDR_CHILD_PANES_TARGET: encoded,
+        HERDR_CHILD_PANES_DIAGNOSTIC_INSTANCE: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       },
       launchEvidence: async () => defaultTarget,
       verifyPane: async () => true,
@@ -53,6 +54,9 @@ describe("Candidate A passive child launch planning", () => {
     expect(plan?.environment.OPENCODE_PASSWORD).toBe(password);
     expect(plan?.environment.HERDR_SESSION).toBeUndefined();
     expect(plan?.environment.HERDR_SOCKET_PATH).toBe(target.pane.socketPath);
+    expect(plan?.environment.HERDR_CHILD_PANES_DIAGNOSTIC_INSTANCE).toBe(
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    );
   });
 
   it.each([

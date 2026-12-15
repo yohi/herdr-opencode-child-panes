@@ -9,6 +9,7 @@ import { createPassiveStorageChannel } from "./passive-channel.js";
 import type { TargetObservationInput } from "./passive-existing.js";
 import type { PassiveTarget } from "./passive-target.js";
 import { createRootLaunchRegistry } from "./root-launch.js";
+import type { RuntimeDiagnostics } from "./runtime-diagnostics.js";
 
 type Context = Plugin.Context;
 type Owner = NonNullable<Awaited<ReturnType<typeof acquireGuard>>>;
@@ -54,8 +55,9 @@ export function createRootRuntime(input: {
   readonly host: Pick<Context, "client" | "location" | "storage">;
   readonly herdr: TypedClient;
   readonly heartbeatMs: number;
+  readonly diagnostics?: RuntimeDiagnostics;
 }): RootRuntimeController {
-  const { owner, host, herdr } = input;
+  const { owner, host, herdr, diagnostics } = input;
   const registry = createRootLaunchRegistry(owner);
   const targets = new Map<string, PassiveTarget>();
   const launchByPane = new Map<string, string>();
@@ -99,6 +101,7 @@ export function createRootRuntime(input: {
   async function track(launchId: string): Promise<boolean> {
     const write = channel(launchId).writeLaunch;
     let busy = false;
+    let lastPulseAt: number | undefined;
     const beat = async (): Promise<boolean> => {
       if (busy || stopped || !targets.has(launchId)) return false;
       busy = true;
@@ -110,6 +113,16 @@ export function createRootRuntime(input: {
       } finally {
         busy = false;
       }
+      const observedAt = Date.now();
+      const target = targets.get(launchId);
+      diagnostics?.record("root.pulse", published ? "published" : "failed", {
+        ...(target && diagnostics
+          ? { childCorrelation: diagnostics.correlateChild(target.child.sessionId) }
+          : {}),
+        ...(lastPulseAt === undefined ? {} : { elapsedMs: observedAt - lastPulseAt }),
+        ttlMs: 5_000,
+      });
+      if (published) lastPulseAt = observedAt;
       if (published && !stopped && targets.has(launchId)) return true;
       untrack(launchId);
       return false;
@@ -126,7 +139,17 @@ export function createRootRuntime(input: {
     const launchId = launchByPane.get(paneId);
     const target = launchId ? targets.get(launchId) : undefined;
     if (!launchId || !target) return;
-    return registry.childEvidence(paneId, channel(launchId).readStatus, observations(target));
+    return registry.childEvidence(
+      paneId,
+      channel(launchId).readStatus,
+      observations(target),
+      (outcome) =>
+        diagnostics?.record("child.evidence", outcome, {
+          ...(diagnostics
+            ? { childCorrelation: diagnostics.correlateChild(target.child.sessionId) }
+            : {}),
+        }),
+    );
   }
 
   async function childRouteSessionId(
