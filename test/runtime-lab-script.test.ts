@@ -101,6 +101,17 @@ describe("runtime lab operations", () => {
     expect(Buffer.byteLength(socketPath)).toBeLessThan(100);
   });
 
+  it("keeps copied Runtime Lab resources owned by root", async () => {
+    const dockerfile = await import("node:fs/promises").then(({ readFile }) =>
+      readFile("scripts/runtime-lab/Dockerfile", "utf8"),
+    );
+
+    expect(dockerfile).toContain("COPY --chown=0:0 plugin/");
+    expect(dockerfile).toContain("COPY --chown=0:0 provider/");
+    expect(dockerfile).toContain("COPY --chown=0:0 container-entrypoint.sh");
+    expect(dockerfile).not.toContain("--chown=1001:1001");
+  });
+
   it("loads the event observer from the isolated image's installed SDK", async () => {
     const observer = await import("node:fs/promises").then(({ readFile }) =>
       readFile("scripts/runtime-lab/event-observer.mjs", "utf8"),

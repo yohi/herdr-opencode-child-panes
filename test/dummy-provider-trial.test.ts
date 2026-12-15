@@ -76,7 +76,14 @@ function rootMessages(text = rootMarker) {
 
 async function completion(
   messages: Array<Record<string, unknown>>,
-  options: { stream?: boolean; rootId?: string; scenario?: string; childCount?: number } = {},
+  options: {
+    stream?: boolean;
+    rootId?: string;
+    scenario?: string;
+    childCount?: number;
+    toolDescription?: string;
+    expectedStatus?: number;
+  } = {},
 ): Promise<CompletionResult | StreamChunk[]> {
   const response = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: "POST",
@@ -84,7 +91,15 @@ async function completion(
     body: JSON.stringify({
       model: "local-dummy",
       messages,
-      tools: [tool],
+      tools: [
+        {
+          ...tool,
+          function: {
+            ...tool.function,
+            description: options.toolDescription ?? tool.function.description,
+          },
+        },
+      ],
       stream: options.stream ?? false,
       metadata: {
         root_id: options.rootId ?? "root-default",
@@ -93,7 +108,7 @@ async function completion(
       },
     }),
   });
-  expect(response.status).toBe(200);
+  expect(response.status).toBe(options.expectedStatus ?? 200);
   if (!options.stream) return response.json() as Promise<CompletionResult>;
   const text = await response.text();
   return text
@@ -142,6 +157,16 @@ describe("Dummy Provider HTTP response contract", () => {
     expect(toolCalls(await completion(rootMessages(), { rootId: "empty-history" }))).toHaveLength(
       1,
     );
+  });
+
+  it("rejects an Agent bullet that is split across lines", async () => {
+    const result = await completion(rootMessages(), {
+      rootId: "split-agent-description",
+      toolDescription: "-\n general: malformed split bullet",
+      expectedStatus: 422,
+    });
+
+    expect(toolCalls(result)).toHaveLength(0);
   });
 
   it("does not let a previous Turn's Tool Result suppress a new Root Tool Call", async () => {

@@ -11,9 +11,9 @@ RUN if ! grep -q '^issue68-lab:' /etc/passwd; then \
     fi \
     && install -d -o 1001 -g 1001 /home/issue68-lab /tmp/h /work /evidence
 
-COPY --chown=1001:1001 plugin/ /opt/herdr-issue68-runtime-lab/plugin/
-COPY --chown=1001:1001 provider/ /opt/herdr-issue68-runtime-lab/provider/
-COPY --chown=1001:1001 container-entrypoint.sh root-shell.sh event-observer.mjs \
+COPY --chown=0:0 plugin/ /opt/herdr-issue68-runtime-lab/plugin/
+COPY --chown=0:0 provider/ /opt/herdr-issue68-runtime-lab/provider/
+COPY --chown=0:0 container-entrypoint.sh root-shell.sh event-observer.mjs \
   /opt/herdr-issue68-runtime-lab/
 
 RUN ln -s /opt/herdr-opencode-child-panes/node_modules /opt/herdr-issue68-runtime-lab/node_modules \

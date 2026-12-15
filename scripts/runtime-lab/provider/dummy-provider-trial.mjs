@@ -36,9 +36,10 @@ function toolContract(body) {
       : [];
   const description =
     typeof selected.function.description === "string" ? selected.function.description : "";
-  const candidates = [...description.matchAll(/^\s*[-*]\s*([a-z][a-z0-9_-]{0,31})\s*:/gm)].map(
-    (match) => match[1],
-  );
+  const candidates = description.split(/\r?\n/).flatMap((line) => {
+    const match = line.match(/^[ \t]*[-*][ \t]*([a-z][a-z0-9_-]{0,31})[ \t]*:/);
+    return match ? [match[1]] : [];
+  });
   const agent = candidates.includes("general") ? "general" : candidates[0];
   const ok =
     ["agent", "description", "prompt"].every((key) => required.includes(key)) &&
