@@ -936,32 +936,14 @@ describe.skipIf(process.platform !== "linux")("2.5.1 authentication in guarded m
     await withOwner(
       "candidate-startup-",
       async ({ owner }) => {
-        const runner = createSplitRunner();
-        const guard = createGuard(owner, runner);
-        const auth = candidateAuth(owner);
-        const split = await guard.executeAttachSplit(splitInput(owner), auth);
-        expect(split.status).toBe("applied");
-        const registry = createRootLaunchRegistry(owner);
-        const target = await registry.issue(
-          split,
-          {
-            sessionId: "child-session",
-            incarnation: 2,
-            location: { directory: "/work", workspaceID: null },
-          },
-          "launch-gen",
+        const { runner, guard, auth, target, authority, command } = await issueStartupFixture(
+          owner,
+          {},
         );
-        if (!target) throw new Error("target missing");
-        const authority = await registry.startupAuthority(target.launchId);
-        const command = buildPassiveTargetCommand(target);
-        if (!authority || !command) throw new Error("authority missing");
-        const request = {
-          kind: "run" as const,
-          paneId: target.pane.paneId,
-          command,
-          generation: owner.generation,
-        };
-        expect((await guard.executeStartup(request, authority, auth)).status).toBe("applied");
+        expect(
+          (await guard.executeStartup(startupRequest(target, command, owner), authority, auth))
+            .status,
+        ).toBe("applied");
         expect(runner.mock.calls.filter((call) => call[1][1] === "run")).toHaveLength(1);
       },
       { observe: async () => observation251 },
