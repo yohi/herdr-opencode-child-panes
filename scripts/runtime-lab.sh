@@ -242,9 +242,11 @@ matching = [
     for agent in agents
     if agent.get("agent") == "opencode" and agent.get("agent_status") == "idle"
 ]
-if len(matching) != 1:
-    raise SystemExit("Smoke requires exactly one idle OpenCode Root agent.")
-print(matching[0]["pane_id"])
+# Child panes also host idle OpenCode agents; the Root is always the initial pane.
+root = [agent for agent in matching if agent.get("pane_id") == "w1:p1"]
+if len(root) != 1:
+    raise SystemExit("Smoke requires exactly one idle OpenCode Root agent in the initial pane.")
+print(root[0]["pane_id"])
 ')
   docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
     herdr agent prompt "$pane_id" \
