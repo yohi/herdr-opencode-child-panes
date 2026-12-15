@@ -10,8 +10,9 @@ const logPath = process.env.DUMMY_PROVIDER_LOG ?? "/evidence/provider-runtime.js
 const rootMarker = "ISSUE68_251_ROOT_CHILD_ACCEPTANCE";
 const childMarker = "ISSUE68_251_CHILD_WORK";
 const warmupMarker = "ISSUE68_251_WARMUP";
-let rootToolCalls = 0;
+const parallelMarker = "ISSUE68_251_MAX2_PARALLEL";
 let childResponses = 0;
+const rootRequests = new Map();
 
 await mkdir(dirname(logPath), { recursive: true });
 
@@ -106,16 +107,26 @@ const server = createServer(async (req, res) => {
     return;
   }
   const messages = Array.isArray(body.messages) ? body.messages : [];
-  const toolResultPresent = messages.some(
-    (message) => message?.role === "tool" || message?.tool_call_id,
-  );
-  const { isRoot, isChild } = classifyCurrentTurn(messages, { rootMarker, childMarker });
-  const currentUser = [...messages].reverse().find((message) => message?.role === "user");
+  const {
+    isRoot,
+    isChild,
+    currentUser,
+    currentUserIndex,
+    hasAllToolResults,
+    matchedToolResultIds,
+  } = classifyCurrentTurn(messages, { rootMarker, childMarker });
   const currentText = JSON.stringify(currentUser ?? {});
   const isWarmup = currentText.includes(warmupMarker);
   const isPreflight = currentText.includes("ISSUE68_251_PREFLIGHT");
+  const rootId =
+    body.metadata?.root_id ??
+    body.session_id ??
+    body.conversation_id ??
+    JSON.stringify(messages[0] ?? currentUser ?? {});
+  const turnId = currentUser?.id ?? `${currentUserIndex}:${JSON.stringify(currentUser ?? {})}`;
+  const rootRequestKey = `${rootId}:${turnId}`;
   const kind = isRoot
-    ? toolResultPresent
+    ? hasAllToolResults
       ? "root-after-tool"
       : "root-acceptance"
     : isChild
@@ -125,7 +136,7 @@ const server = createServer(async (req, res) => {
         : isWarmup
           ? "warmup"
           : "unknown";
-  const contract = (isRoot || isPreflight) && !toolResultPresent ? toolContract(body) : undefined;
+  const contract = (isRoot || isPreflight) && !hasAllToolResults ? toolContract(body) : undefined;
   const requestId = randomUUID();
   log("request", {
     requestHash: requestId.slice(0, 16),
@@ -143,7 +154,7 @@ const server = createServer(async (req, res) => {
     contractValid: contract?.ok,
   });
 
-  if (isRoot && !toolResultPresent) {
+  if (isRoot && !hasAllToolResults) {
     if (!contract?.ok) {
       log("contract-rejected", {
         kind,
@@ -157,36 +168,42 @@ const server = createServer(async (req, res) => {
       );
       return;
     }
-    rootToolCalls += 1;
-    if (rootToolCalls !== 1) {
-      log("duplicate-tool-call-blocked", { count: rootToolCalls });
-      const result = responseBody(body, {
-        role: "assistant",
-        content: "The designated child call was already used.",
+    const parallelScenario =
+      currentText.includes(parallelMarker) ||
+      (body.metadata?.scenario === "max2-parallel" &&
+        Number(body.metadata?.child_count ?? 1) === 2);
+    const allowedChildCount = parallelScenario ? 2 : 1;
+    let calls = rootRequests.get(rootRequestKey);
+    if (!calls) {
+      calls = Array.from({ length: allowedChildCount }, (_, index) => {
+        const args = JSON.stringify({
+          agent: contract.agent,
+          description:
+            allowedChildCount === 2
+              ? `Issue 68 isolated parallel child ${index + 1} of 2`
+              : "Issue 68 isolated child acceptance",
+          prompt: `${childMarker}: child ${index + 1}; remain active briefly, then return the exact text CHILD_WORK_COMPLETE without invoking any tools.`,
+        });
+        return {
+          id: `call_251_${requestId.slice(0, 12)}_${index + 1}`,
+          type: "function",
+          function: { name: "subagent", arguments: args },
+        };
       });
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(result));
-      return;
+      rootRequests.set(rootRequestKey, calls);
     }
-    const args = JSON.stringify({
-      agent: contract.agent,
-      description: "Issue 68 isolated child acceptance",
-      prompt: `${childMarker}: remain active briefly, then return the exact text CHILD_WORK_COMPLETE without invoking any tools.`,
-    });
-    const call = {
-      id: `call_251_${requestId.slice(0, 12)}`,
-      type: "function",
-      function: { name: "subagent", arguments: args },
-    };
+    const pendingCalls = calls.filter((call) => !matchedToolResultIds.includes(call.id));
     if (body.stream === true) {
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-cache, no-transform",
         connection: "keep-alive",
       });
-      res.write(
-        `data: ${JSON.stringify({ id: `chatcmpl-${requestId}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: body.model ?? "issue68-dummy", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: call.id, type: "function", function: { name: call.function.name, arguments: args } }] }, finish_reason: null }] })}\n\n`,
-      );
+      for (const [index, call] of pendingCalls.entries()) {
+        res.write(
+          `data: ${JSON.stringify({ id: `chatcmpl-${requestId}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: body.model ?? "issue68-dummy", choices: [{ index: 0, delta: { role: index === 0 ? "assistant" : undefined, tool_calls: [{ index, id: call.id, type: "function", function: { name: call.function.name, arguments: call.function.arguments } }] }, finish_reason: null }] })}\n\n`,
+        );
+      }
       res.write(
         `data: ${JSON.stringify({ id: `chatcmpl-${requestId}`, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: body.model ?? "issue68-dummy", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n`,
       );
@@ -194,7 +211,7 @@ const server = createServer(async (req, res) => {
     } else {
       const result = responseBody(
         body,
-        { role: "assistant", content: null, tool_calls: [call] },
+        { role: "assistant", content: null, tool_calls: pendingCalls },
         "tool_calls",
       );
       res.writeHead(200, { "content-type": "application/json" });
@@ -203,8 +220,8 @@ const server = createServer(async (req, res) => {
     log("response-completed", {
       kind,
       finishReason: "tool_calls",
-      toolName: "subagent",
-      argumentKeys: ["agent", "description", "prompt"],
+      toolNames: pendingCalls.map((call) => call.function.name),
+      toolCallCount: pendingCalls.length,
     });
     return;
   }
@@ -280,7 +297,7 @@ const server = createServer(async (req, res) => {
 
   const content = isWarmup
     ? "WARMUP_READY"
-    : toolResultPresent
+    : hasAllToolResults
       ? "ROOT_CHILD_WORKFLOW_COMPLETE"
       : "DUMMY_PROVIDER_READY";
   if (body.stream === true) {
