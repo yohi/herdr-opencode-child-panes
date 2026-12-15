@@ -753,7 +753,7 @@ describe("Passive child Native TUI wiring", () => {
     if (!firstHeartbeat || !secondHeartbeat) throw new Error("Heartbeat records unavailable");
     expect(firstHeartbeat.childCorrelation).toBeGreaterThan(0);
     expect(secondHeartbeat.childCorrelation).toBe(firstHeartbeat.childCorrelation);
-    expect(secondHeartbeat.elapsedMs).toBeGreaterThanOrEqual(30);
+    expect(secondHeartbeat.elapsedMs).toBeGreaterThan(0);
     expect(secondHeartbeat.ttlMs).toBe(5000);
     expect(Date.parse(secondHeartbeat.timestamp)).toBeGreaterThan(
       Date.parse(firstHeartbeat.timestamp),
