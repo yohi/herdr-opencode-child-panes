@@ -14,7 +14,7 @@ export interface AuthPolicy {
   readonly evidence: string;
 }
 
-type UnapprovedCandidateVersion = "2.4.2" | "2.5.1";
+type UnapprovedCandidateVersion = "2.4.2";
 
 export type AuthActivation =
   | { readonly kind: "approved" }
@@ -85,11 +85,16 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
     "2.4.2",
     "2.4.2-host-child-flow-not-run",
   ),
-  "candidate-a-local-service-2.5.1": unapprovedCandidatePolicy(
-    "2.5.1",
-    "2.5.1-runtime-acceptance-pending",
-    true,
-  ),
+  "candidate-a-local-service-2.5.1": Object.freeze({
+    verification: "VERIFIED",
+    adoption: "APPROVED",
+    opencodeVersion: "2.5.1",
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credentialRequired: true,
+    defaultEnabled: false,
+    evidence: "issue-68-formal-adoption-candidate",
+  }),
   "socket-password": Object.freeze({
     verification: "REJECTED",
     adoption: "NOT_APPROVED",

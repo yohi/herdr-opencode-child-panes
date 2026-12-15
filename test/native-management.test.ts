@@ -874,20 +874,19 @@ describe("Native management opt-in and profile gating", () => {
     });
   });
 
-  it("keeps the 2.5.1 candidate inactive without explicit limited-use selection", async () => {
+  it("keeps 2.5.1 inactive when its Profile is not explicitly selected", async () => {
     const w = await world({ version: "2.5.1" });
-    await w.startRoot({}, { HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1" });
+    await w.startRoot({}, { HERDR_CHILD_PANES_AUTH_PROFILE: "" });
     await settle(150);
     expect(w.listeners.size).toBe(0);
   });
 
-  it("starts 2.5.1 management only under the exact limited-use opt-in", async () => {
+  it("starts approved 2.5.1 management with explicit Profile selection and no limited-use opt-in", async () => {
     const w = await world({ version: "2.5.1" });
     const { root } = await w.startRoot(
       {},
       {
         HERDR_CHILD_PANES: "true",
-        HERDR_CHILD_PANES_LIMITED_USE: "1",
         HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
       },
     );
@@ -895,15 +894,14 @@ describe("Native management opt-in and profile gating", () => {
 
     expect(root.showToast).toHaveBeenCalledWith(
       expect.objectContaining({
-        message: "限定管理を開始しました。自動Idle Closeは無効です。",
+        message: "Child Pane管理を開始しました。",
       }),
     );
   });
 
-  describe("2.5.1 limited-use automatic Idle Close", () => {
-    const limited = {
+  describe("approved 2.5.1 product-entry automatic Idle Close", () => {
+    const approved = {
       HERDR_CHILD_PANES: "true",
-      HERDR_CHILD_PANES_LIMITED_USE: "1",
       HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
       HERDR_CHILD_PANES_MAX: "1",
     };
@@ -916,58 +914,16 @@ describe("Native management opt-in and profile gating", () => {
       await settle(100);
     }
 
-    const labEnv = { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1", HERDR_RUNTIME_LAB_ID: "lab-1" };
-
-    it.each([
-      ["without any Lab setting", {}],
-      ["even with every valid Lab environment variable", labEnv],
-    ])("product entry keeps the child pane when idle %s", async (_name, extra) => {
+    it("idle-closes the owned child through the product entry and admits a later child", async () => {
       const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
-      // No `labIdleCloseEntry`: this is exactly what the packaged `./tui` entry passes.
-      const { root } = await w.startRoot({}, { ...limited, ...extra });
+      // No Lab Entry flag or Lab environment: this is the packaged `./tui` path.
+      const { root } = await w.startRoot({}, approved);
       await attachFirstChild(w);
       expect(root.showToast).toHaveBeenCalledWith(
         expect.objectContaining({
-          message: "限定管理を開始しました。自動Idle Closeは無効です。",
+          message: "Child Pane管理を開始しました。",
         }),
       );
-      w.idle("child");
-      await settle(500);
-      expect(w.mutations("pane close")).toHaveLength(0);
-      expect(w.panes.has("child-pane-1")).toBe(true);
-    });
-
-    it.each([
-      ["without the isolated Lab opt-in", { HERDR_RUNTIME_LAB_ID: "lab-1" }],
-      [
-        "with an invalid Lab id",
-        { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1", HERDR_RUNTIME_LAB_ID: "../x" },
-      ],
-      ["without a Lab id", { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1" }],
-      [
-        "with a non-exact opt-in value",
-        { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "true", HERDR_RUNTIME_LAB_ID: "lab-1" },
-      ],
-    ])("Lab entry keeps the child pane when idle %s", async (_name, extra) => {
-      const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
-      await w.startRoot({ labIdleCloseEntry: true }, { ...limited, ...extra });
-      await attachFirstChild(w);
-      w.idle("child");
-      await settle(500);
-      expect(w.mutations("pane close")).toHaveLength(0);
-      expect(w.panes.has("child-pane-1")).toBe(true);
-    });
-
-    it("Lab entry idle-closes only the child pane, recovers capacity once and attaches the next child", async () => {
-      const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
-      const { root } = await w.startRoot({ labIdleCloseEntry: true }, { ...limited, ...labEnv });
-      await attachFirstChild(w);
-      expect(root.showToast).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: "隔離Lab限定で自動Idle Closeを有効にして管理を開始しました。",
-        }),
-      );
-
       w.idle("child");
       await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), {
         timeout: 3_000,
@@ -985,13 +941,12 @@ describe("Native management opt-in and profile gating", () => {
     });
   });
 
-  it("does not start limited management when the explicit feature switch is false", async () => {
+  it("does not start 2.5.1 management when the explicit feature switch is false", async () => {
     const w = await world({ version: "2.5.1" });
     await w.startRoot(
       {},
       {
         HERDR_CHILD_PANES: "false",
-        HERDR_CHILD_PANES_LIMITED_USE: "1",
         HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
       },
     );
