@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.3.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.2.0...v2.3.0) (2026-12-15)
+
+
+### Features
+
+* Childライフサイクル診断を追加 ([9abdf36](https://github.com/yohi/herdr-opencode-child-panes/commit/9abdf36a20badcd2e52464ba79b6d48a41072b8e))
+* OpenCode 2.5.1限定利用を追加 ([79ed8d4](https://github.com/yohi/herdr-opencode-child-panes/commit/79ed8d492bab928653e4dc132a56736819a5103d))
+* OpenCode 2.5.1限定利用を追加 ([d0ab661](https://github.com/yohi/herdr-opencode-child-panes/commit/d0ab66156afc9cf77f0db9ffc0e29766468387a9))
+* Runtime LabのRoot・Child起動を分離 ([864c31e](https://github.com/yohi/herdr-opencode-child-panes/commit/864c31e610595d7adcad2a84a6d8aa5687f9d0fd))
+* Runtime LabのRoot・Child起動経路を分離 ([ea3550c](https://github.com/yohi/herdr-opencode-child-panes/commit/ea3550c1a4dcdea7ef486519b9a949bcd659d41a))
+* ランタイム診断をInstance単位で分離 ([697fcdb](https://github.com/yohi/herdr-opencode-child-panes/commit/697fcdb0b22b91a3c43c6d3d6a1f50ad0ac27c1d))
+* 固定カテゴリRuntime診断の追加 ([81b55e5](https://github.com/yohi/herdr-opencode-child-panes/commit/81b55e57b07e7c2b9072e5ee7c7bbb844407ea5c)), closes [#68](https://github.com/yohi/herdr-opencode-child-panes/issues/68)
+* 隔離LabでのIdle Closeと容量回復を検証可能にする ([859d436](https://github.com/yohi/herdr-opencode-child-panes/commit/859d436ece69b5d5eb681a1d4f227854dd0e1957))
+* 隔離LabでのIdle Closeと容量回復を検証可能にする ([328834b](https://github.com/yohi/herdr-opencode-child-panes/commit/328834bdbf52f81c9460d47790980258f53af3e1))
+
+
+### Bug Fixes
+
+* AuthRequest captureでlimitedUseOptInが破棄される不具合を修正 ([39fe975](https://github.com/yohi/herdr-opencode-child-panes/commit/39fe975a0a230386737bbd1d4c060a6a2d4eed7a)), closes [#68](https://github.com/yohi/herdr-opencode-child-panes/issues/68)
+* CI失敗原因を修正 ([4b2ad06](https://github.com/yohi/herdr-opencode-child-panes/commit/4b2ad061b8d5f871c803512bc76bc56eab6db9f3))
+* Dummy ProviderのChild判定を修正 ([23ad0f2](https://github.com/yohi/herdr-opencode-child-panes/commit/23ad0f2c2a86d5fe51dd24a9af9143189c5e4699))
+* isolate lab-only idle close from production entrypoint ([4ebfb9d](https://github.com/yohi/herdr-opencode-child-panes/commit/4ebfb9d48807f625757ddc51c097a6afd326d857))
+* Runtime Lab smokeのRoot選択を初期Paneに限定する ([e0a5b5e](https://github.com/yohi/herdr-opencode-child-panes/commit/e0a5b5e263c1bf0cf1719d2c44fb9b72341b935a))
+* Runtime Labの権限と解析を堅牢化 ([34c2961](https://github.com/yohi/herdr-opencode-child-panes/commit/34c296181c87944880f978be97c655953771133a))
+* Runtime診断とLab ID検証の安全性を改善 ([8fac8bc](https://github.com/yohi/herdr-opencode-child-panes/commit/8fac8bccb92d35f5611434d4ddc77ec7c0ffa060))
+* Startup Authority記録コマンドとDispatchコマンドの不一致を解消 ([2b7f6e6](https://github.com/yohi/herdr-opencode-child-panes/commit/2b7f6e6760e62875343eba45e1325f07e0cdaed7)), closes [#68](https://github.com/yohi/herdr-opencode-child-panes/issues/68)
+
 ## [2.2.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.1.0...v2.2.0) (2026-12-13)
 
 
