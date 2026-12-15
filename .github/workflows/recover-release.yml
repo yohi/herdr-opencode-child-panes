@@ -1,0 +1,100 @@
+name: Recover pending release
+# Explicit approval of the current default-branch SHA and stable version is required.
+# This workflow does not run on pushes or pull requests.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full current master commit SHA to build, test and publish
+        required: true
+        type: string
+      expected_version:
+        description: Pending stable release version (without v)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: herdr-release-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      asset_file: ${{ steps.pack.outputs.asset_file }}
+      artifact_sha256: ${{ steps.pack.outputs.artifact_sha256 }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify explicit source and version
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          VERSION: ${{ inputs.expected_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" == "$EXPECTED_SHA" ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          jq -e --arg version "$VERSION" '.version == $version' package.json >/dev/null
+          jq -e --arg version "$VERSION" '.["."] == $version' .release-please-manifest.json >/dev/null
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run lint
+        run: npm run lint
+      - name: Run typecheck
+        run: npm run typecheck
+      - name: Build plugin
+        run: npm run build
+      - name: Run tests
+        run: npm run test
+      - name: Pack exact tested release artifact
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-package"
+          npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/release-package" > "$RUNNER_TEMP/pack.json"
+          file="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/pack.json", "utf8"))[0].filename')"
+          [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.tgz$ ]]
+          package="$RUNNER_TEMP/release-package/$file"
+          test -s "$package"
+          test ! -L "$package"
+          tar -tzf "$package" > "$RUNNER_TEMP/package-files.txt"
+          for entry in dist/index.js dist/tui.js dist/passive-launcher.js; do
+            grep -Fx "package/$entry" "$RUNNER_TEMP/package-files.txt"
+          done
+          digest="$(sha256sum "$package" | cut -d' ' -f1)"
+          echo "asset_file=$file" >> "$GITHUB_OUTPUT"
+          echo "artifact_sha256=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: recovery-package
+          path: ${{ runner.temp }}/release-package/${{ steps.pack.outputs.asset_file }}
+          if-no-files-found: error
+  recover:
+    needs: build
+    if: needs.build.result == 'success'
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: write
+      issues: write
+    uses: yohi/.github/.github/workflows/common-recover-pending-release.yml@99e29dc7dbc20de2c2b8c9c59684133b7eb57cd7
+    with:
+      expected_sha: ${{ inputs.expected_sha }}
+      expected_version: ${{ inputs.expected_version }}
+      artifact_name: recovery-package
+      asset_file: ${{ needs.build.outputs.asset_file }}
+      artifact_sha256: ${{ needs.build.outputs.artifact_sha256 }}
