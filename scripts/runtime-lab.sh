@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+LAB_SOURCE="$REPO_ROOT/scripts/runtime-lab"
+BASE_IMAGE=${HERDR_RUNTIME_LAB_BASE_IMAGE:-herdr-opencode251-issue68:20261213-66e5760}
+BUILD_DIR=${HERDR_RUNTIME_BUILD_DIR:-/tmp/opencode/herdr-issue68-lifecycle/runtime-build-20261214}
+LAB_ROOT=${HERDR_RUNTIME_LAB_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/runtime-labs}
+EVIDENCE_ROOT=${HERDR_RUNTIME_EVIDENCE_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/evidence}
+
+usage() {
+  cat <<'EOF'
+Runtime Lab operations (set HERDR_RUNTIME_LAB_ID to a unique slug):
+  scripts/runtime-lab.sh preflight
+  scripts/runtime-lab.sh build
+  scripts/runtime-lab.sh start
+  scripts/runtime-lab.sh attach
+  scripts/runtime-lab.sh root
+  scripts/runtime-lab.sh smoke
+  scripts/runtime-lab.sh evidence
+  scripts/runtime-lab.sh stop
+  scripts/runtime-lab.sh cleanup
+
+Build input defaults to /tmp/opencode/herdr-issue68-lifecycle/runtime-build-20261214.
+Evidence is copied out; no host directory is mounted into the Lab.
+EOF
+}
+
+lab_id() {
+  local value=${HERDR_RUNTIME_LAB_ID:-}
+  if [[ ! "$value" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$ ]]; then
+    echo "Set HERDR_RUNTIME_LAB_ID to a unique 1-48 character slug." >&2
+    return 2
+  fi
+  printf '%s' "$value"
+}
+
+lab_image() {
+  printf 'herdr-opencode251-runtime-lab:%s' "$(lab_id)"
+}
+
+lab_container() {
+  printf 'herdr-opencode251-runtime-lab-%s' "$(lab_id)"
+}
+
+context_dir() {
+  printf '%s/build-context-%s' "$LAB_ROOT" "$(lab_id)"
+}
+
+require_build() {
+  local artifact
+  for artifact in tui.js passive-launcher.js; do
+    if [[ ! -f "$BUILD_DIR/$artifact" || -L "$BUILD_DIR/$artifact" ]]; then
+      echo "missing isolated build artifact: $BUILD_DIR/$artifact" >&2
+      return 1
+    fi
+  done
+  if [[ ! -f "$REPO_ROOT/package.json" ]]; then
+    echo "missing plugin package manifest: $REPO_ROOT/package.json" >&2
+    return 1
+  fi
+}
+
+preflight() {
+  require_build
+  for file in Dockerfile container-entrypoint.sh root-shell.sh event-observer.mjs \
+    provider/dummy-provider-trial.mjs provider/provider-classification.mjs; do
+    if [[ ! -f "$LAB_SOURCE/$file" ]]; then
+      echo "missing Runtime Lab source: $LAB_SOURCE/$file" >&2
+      return 1
+    fi
+  done
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker CLI is unavailable." >&2
+    return 1
+  fi
+  if ! docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
+    echo "pinned base image is unavailable: $BASE_IMAGE" >&2
+    return 1
+  fi
+  local container
+  container=$(lab_container)
+  if docker container inspect "$container" >/dev/null 2>&1; then
+    echo "Lab container name already exists; inspect or clean only this Lab: $container" >&2
+    return 1
+  fi
+  printf 'preflight=ready\nbase_image=%s\nbuild_dir=%s\n' "$BASE_IMAGE" "$BUILD_DIR"
+}
+
+build_lab() {
+  preflight
+  local image context
+  image=$(lab_image)
+  context=$(context_dir)
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    echo "Lab image tag already exists; refusing to overwrite: $image" >&2
+    return 1
+  fi
+  if [[ -e "$context" || -L "$context" ]]; then
+    echo "Lab build context already exists; refusing to overwrite: $context" >&2
+    return 1
+  fi
+  mkdir -p "$LAB_ROOT"
+  mkdir "$context"
+  mkdir -p "$context/plugin/dist" "$context/provider"
+  cp "$LAB_SOURCE/Dockerfile" "$context/Dockerfile"
+  cp "$REPO_ROOT/package.json" "$context/plugin/package.json"
+  cp "$BUILD_DIR/"*.js "$context/plugin/dist/"
+  cp "$LAB_SOURCE/container-entrypoint.sh" "$LAB_SOURCE/root-shell.sh" \
+    "$LAB_SOURCE/event-observer.mjs" "$context/"
+  cp "$LAB_SOURCE/provider/"*.mjs "$context/provider/"
+  docker build --pull=false --network=none --tag "$image" \
+    --build-arg "BASE_IMAGE=$BASE_IMAGE" "$context"
+  printf 'lab_image=%s\nbuild_context=%s\n' "$image" "$context"
+}
+
+start_lab() {
+  local id image container
+  id=$(lab_id)
+  image=$(lab_image)
+  container=$(lab_container)
+  docker image inspect "$image" >/dev/null 2>&1 || {
+    echo "Lab image is missing; run build first: $image" >&2
+    return 1
+  }
+  if docker container inspect "$container" >/dev/null 2>&1; then
+    echo "Lab container name already exists; refusing to reuse mutable state: $container" >&2
+    return 1
+  fi
+  docker run --detach --pull=never \
+    --name "$container" \
+    --hostname "issue68-$id" \
+    --network none \
+    --read-only \
+    --user 1001:1001 \
+    --cap-drop ALL \
+    --security-opt no-new-privileges:true \
+    --tmpfs /home/issue68-lab:rw,nosuid,nodev,size=512m,uid=1001,gid=1001 \
+    --tmpfs /tmp:rw,nosuid,nodev,size=256m,uid=1001,gid=1001,exec \
+    --tmpfs /work:rw,nosuid,nodev,size=128m,uid=1001,gid=1001,exec \
+    --tmpfs /evidence:rw,nosuid,nodev,size=256m,uid=1001,gid=1001 \
+    --env HOME=/tmp/h \
+    --env XDG_CONFIG_HOME=/home/issue68-lab/.config \
+    --env XDG_DATA_HOME=/home/issue68-lab/.local/share \
+    --env XDG_CACHE_HOME=/home/issue68-lab/.cache \
+    --env XDG_STATE_HOME=/home/issue68-lab/.local/state \
+    --env HERDR_CONFIG_PATH=/home/issue68-lab/.config/herdr/config.toml \
+    --env HERDR_CHILD_PANES=true \
+    --env HERDR_CHILD_PANES_DEBUG=true \
+    --env HERDR_CHILD_PANES_LIMITED_USE=1 \
+    --env HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1 \
+    --env HERDR_CHILD_PANES_MAX="${HERDR_CHILD_PANES_MAX:-1}" \
+    --env HERDR_CHILD_PANES_IDLE_MS="${HERDR_CHILD_PANES_IDLE_MS:-10000}" \
+    --env OPENCODE_PASSWORD=issue68-runtime-lab-dummy-only \
+    --env ISSUE68_RUN_ID="$id" \
+    --env DUMMY_CHILD_HOLD_MS="${DUMMY_CHILD_HOLD_MS:-10000}" \
+    --env TERM=xterm-256color \
+    --env TMPDIR=/tmp \
+    --env BUN_TMPDIR=/tmp/opentui \
+    --env PATH=/usr/local/bin:/usr/bin:/bin \
+    "$image"
+  docker inspect "$container" --format \
+    'container={{.Name}} user={{.Config.User}} network={{.HostConfig.NetworkMode}} read_only={{.HostConfig.ReadonlyRootfs}} mounts={{len .Mounts}} pid_mode={{if .HostConfig.PidMode}}{{.HostConfig.PidMode}}{{else}}private{{end}}'
+}
+
+attach_lab() {
+  local container id
+  container=$(lab_container)
+  id=$(lab_id)
+  docker exec -it "$container" herdr --session "issue68-$id"
+}
+
+start_root() {
+  local container id socket snapshot pane_id
+  container=$(lab_container)
+  id=$(lab_id)
+  socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
+  snapshot=$(docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" herdr api snapshot)
+  pane_id=$(printf '%s\n' "$snapshot" | python3 -c '
+import json
+import sys
+
+response = json.load(sys.stdin)
+snapshot = response.get("result", {}).get("snapshot", {})
+panes = snapshot.get("panes", [])
+focused = snapshot.get("focused_pane_id")
+if (
+    len(panes) != 1
+    or not isinstance(panes[0].get("pane_id"), str)
+    or panes[0].get("pane_id") != focused
+    or panes[0].get("agent") is not None
+):
+    raise SystemExit("Root startup requires exactly one focused, unoccupied initial pane.")
+print(panes[0]["pane_id"])
+')
+  docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
+    herdr pane run "$pane_id" /opt/herdr-issue68-runtime-lab/root-shell.sh
+}
+
+start_observer() {
+  local container
+  container=$(lab_container)
+  if docker exec "$container" ps -eo args | grep -Fq '/event-observer.mjs'; then
+    return
+  fi
+  docker exec "$container" node /opt/herdr-issue68-runtime-lab/event-observer.mjs \
+    >/dev/null 2>&1 &
+}
+
+run_smoke() {
+  local container id socket snapshot pane_id config_path
+  container=$(lab_container)
+  id=$(lab_id)
+  socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
+  config_path=/home/issue68-lab/.config/herdr/config.toml
+  docker inspect "$container" >/dev/null
+  docker exec "$container" grep -Fq 'default_shell = "/bin/sh"' "$config_path"
+  start_observer
+  snapshot=$(docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" herdr api snapshot)
+  pane_id=$(printf '%s\n' "$snapshot" | python3 -c '
+import json
+import sys
+
+response = json.load(sys.stdin)
+agents = response.get("result", {}).get("snapshot", {}).get("agents", [])
+matching = [
+    agent
+    for agent in agents
+    if agent.get("agent") == "opencode" and agent.get("agent_status") == "idle"
+]
+if len(matching) != 1:
+    raise SystemExit("Smoke requires exactly one idle OpenCode Root agent.")
+print(matching[0]["pane_id"])
+')
+  docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
+    herdr agent prompt "$pane_id" \
+    "ISSUE68_251_ROOT_CHILD_ACCEPTANCE: run the single designated isolated child workflow." \
+    --wait --timeout 120000
+}
+
+copy_file_if_present() {
+  local container source destination filename
+  container=$1
+  source=$2
+  destination=$3
+  filename=${source##*/}
+  if docker exec "$container" test -f "$source"; then
+    docker exec "$container" cat "$source" >"$destination/$filename"
+  fi
+}
+
+copy_diagnostics_if_present() {
+  local container source destination
+  container=$1
+  source=$2
+  destination=$3
+  if docker exec "$container" test -d "$source"; then
+    docker exec "$container" tar -C "$source" -cf - . \
+      >"$destination/runtime-diagnostics-instances.tar"
+  fi
+}
+
+collect_evidence() {
+  local id container destination config_path diagnostics_path
+  id=$(lab_id)
+  container=$(lab_container)
+  destination="$EVIDENCE_ROOT/runtime-lab-$id"
+  config_path=/home/issue68-lab/.config/herdr/config.toml
+  diagnostics_path=/tmp/h/.local/state/opencode-herdr-child-panes/diagnostics/instances
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    echo "evidence destination already exists; refusing to overwrite: $destination" >&2
+    return 1
+  fi
+  mkdir -p "$destination"
+  copy_file_if_present "$container" /evidence/preflight.json "$destination/"
+  copy_file_if_present "$container" /evidence/provider-runtime.jsonl "$destination/"
+  copy_file_if_present "$container" /evidence/provider-runtime-confirmation.jsonl "$destination/"
+  copy_file_if_present "$container" /evidence/opencode-events-runtime.jsonl "$destination/"
+  copy_file_if_present "$container" /evidence/event-observer.log "$destination/"
+  copy_file_if_present "$container" /evidence/provider-health.json "$destination/"
+  copy_file_if_present "$container" "$config_path" "$destination/"
+  copy_file_if_present "$container" /opt/herdr-issue68-runtime-lab/root-shell.sh "$destination/"
+  copy_diagnostics_if_present "$container" "$diagnostics_path" "$destination"
+  printf 'evidence_dir=%s\n' "$destination"
+}
+
+stop_lab() {
+  local container
+  container=$(lab_container)
+  if ! docker container inspect "$container" >/dev/null 2>&1; then
+    echo "Lab container does not exist: $container" >&2
+    return 1
+  fi
+  docker stop --time 10 "$container"
+}
+
+cleanup_lab() {
+  local image container context
+  image=$(lab_image)
+  container=$(lab_container)
+  context=$(context_dir)
+  if docker container inspect "$container" >/dev/null 2>&1; then
+    local running
+    running=$(docker inspect "$container" --format '{{.State.Running}}')
+    if [[ "$running" == "true" ]]; then
+      echo "stop this exact Lab before cleanup: $container" >&2
+      return 1
+    fi
+    docker rm "$container"
+  fi
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    docker image rm "$image"
+  fi
+  if [[ -d "$context" && ! -L "$context" ]]; then
+    rm -rf -- "$context"
+  fi
+}
+
+command=${1:-help}
+case "$command" in
+  help|-h|--help) usage ;;
+  preflight) preflight ;;
+  build) build_lab ;;
+  start) start_lab ;;
+  attach) attach_lab ;;
+  root) start_root ;;
+  smoke) run_smoke ;;
+  evidence) collect_evidence ;;
+  stop) stop_lab ;;
+  cleanup) cleanup_lab ;;
+  *)
+    echo "Unknown Runtime Lab operation: $command" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
