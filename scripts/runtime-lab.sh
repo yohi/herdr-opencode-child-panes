@@ -210,7 +210,19 @@ start_observer() {
 }
 
 run_smoke() {
-  local container id socket snapshot pane_id config_path
+  local container id socket snapshot pane_id config_path smoke_prompt
+  case "${HERDR_RUNTIME_LAB_SCENARIO:-single}" in
+    single)
+      smoke_prompt="ISSUE68_251_ROOT_CHILD_ACCEPTANCE: run the single designated isolated child workflow."
+      ;;
+    max2-lifecycle)
+      smoke_prompt="ISSUE68_251_ROOT_CHILD_ACCEPTANCE ISSUE68_251_MAX2_PARALLEL ISSUE68_251_MAX2_STAGGER ISSUE68_251_MAX2_REPLACE: run the isolated MAX=2 lifecycle workflow."
+      ;;
+    *)
+      echo "Unknown HERDR_RUNTIME_LAB_SCENARIO: ${HERDR_RUNTIME_LAB_SCENARIO}" >&2
+      return 2
+      ;;
+  esac
   container=$(lab_container)
   id=$LAB_ID
   socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
@@ -236,7 +248,7 @@ print(matching[0]["pane_id"])
 ')
   docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
     herdr agent prompt "$pane_id" \
-    "ISSUE68_251_ROOT_CHILD_ACCEPTANCE: run the single designated isolated child workflow." \
+    "$smoke_prompt" \
     --wait --timeout 120000
 }
 

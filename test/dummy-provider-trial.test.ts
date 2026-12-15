@@ -304,6 +304,58 @@ describe("Dummy Provider HTTP response contract", () => {
     expect(toolCalls(result)).toHaveLength(2);
   });
 
+  it("staggers the two Child holds and starts one replacement Child only when requested", async () => {
+    const text = `${rootMarker} ISSUE68_251_MAX2_PARALLEL ISSUE68_251_MAX2_STAGGER ISSUE68_251_MAX2_REPLACE`;
+    const messages = rootMessages(text);
+    const calls = toolCalls(await completion(messages, { rootId: "stagger" }));
+    expect(calls).toHaveLength(2);
+    const prompts = calls.map((call) => JSON.parse(call.function.arguments).prompt as string);
+    expect(prompts[0]).toContain("hold_ms=12000");
+    expect(prompts[1]).toContain("hold_ms=45000");
+
+    const results = [
+      ...messages,
+      { role: "assistant", tool_calls: calls },
+      ...calls.map((call) => ({
+        role: "tool",
+        tool_call_id: call.id,
+        content: "CHILD_WORK_COMPLETE",
+      })),
+    ];
+    const replacement = toolCalls(await completion(results, { rootId: "stagger" }));
+    expect(replacement).toHaveLength(1);
+    expect(JSON.parse(replacement[0].function.arguments).prompt).toContain("hold_ms=8000");
+
+    const done = await completion(
+      [
+        ...results,
+        { role: "assistant", tool_calls: replacement },
+        { role: "tool", tool_call_id: replacement[0].id, content: "CHILD_WORK_COMPLETE" },
+      ],
+      { rootId: "stagger" },
+    );
+    expect(toolCalls(done)).toHaveLength(0);
+    expect(completionMessage(done).content).toBe("ROOT_CHILD_WORKFLOW_COMPLETE");
+  });
+
+  it("never adds a replacement Child without the explicit marker", async () => {
+    const messages = rootMessages(`${rootMarker} ISSUE68_251_MAX2_PARALLEL`);
+    const calls = toolCalls(await completion(messages, { rootId: "no-replace" }));
+    const done = await completion(
+      [
+        ...messages,
+        { role: "assistant", tool_calls: calls },
+        ...calls.map((call) => ({
+          role: "tool",
+          tool_call_id: call.id,
+          content: "CHILD_WORK_COMPLETE",
+        })),
+      ],
+      { rootId: "no-replace" },
+    );
+    expect(toolCalls(done)).toHaveLength(0);
+  });
+
   it("caps unspecified or oversized scenarios at one Child Tool Call", async () => {
     const max1 = toolCalls(
       await completion(rootMessages(), {
