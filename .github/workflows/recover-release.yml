@@ -91,7 +91,7 @@ jobs:
       packages: write
       pull-requests: write
       issues: write
-    uses: yohi/.github/.github/workflows/common-recover-pending-release.yml@ad4aa9a2ec07008da20ca9c8d2118a00ae8b5df6
+    uses: yohi/.github/.github/workflows/common-recover-pending-release.yml@8ece343c49b0520bf7df94fa7af326b9a1d1bddb
     with:
       expected_sha: ${{ inputs.expected_sha }}
       expected_version: ${{ inputs.expected_version }}
