@@ -236,4 +236,73 @@ describe("runtime lab operations", () => {
     );
     expect(dockerArguments).toContain("herdr-opencode251-runtime-lab-valid-lab_1");
   });
+
+  it("builds the ordinary product TUI entry for an explicitly requested isolated trial", async () => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const build = join(temporary, "product-build");
+    const labRoot = join(temporary, "labs");
+    const evidenceRoot = join(temporary, "evidence");
+    const marker = join(temporary, "docker-build-called");
+    await import("node:fs/promises").then(({ mkdir }) => Promise.all([mkdir(bin), mkdir(build)]));
+    await Promise.all([
+      writeFile(join(build, "tui.js"), "export default {};\n"),
+      writeFile(join(build, "passive-launcher.js"), "export {};\n"),
+    ]);
+    const fakeDocker = join(bin, "docker");
+    await writeFile(
+      fakeDocker,
+      `#!/bin/sh
+if [ "$1" = "build" ]; then
+  : > "${marker}"
+  exit 0
+fi
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  case "$3" in
+    herdr-opencode251-issue68:*) exit 0 ;;
+    *) exit 1 ;;
+  esac
+fi
+if [ "$1" = "container" ] && [ "$2" = "inspect" ]; then exit 1; fi
+exit 2
+`,
+    );
+    chmodSync(fakeDocker, 0o700);
+
+    const result = spawnSync("bash", ["scripts/runtime-lab.sh", "build"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HERDR_RUNTIME_ENTRY: "product",
+        HERDR_RUNTIME_BUILD_DIR: build,
+        HERDR_RUNTIME_LAB_ID: "product-entry-test",
+        HERDR_RUNTIME_LAB_ROOT: labRoot,
+        HERDR_RUNTIME_EVIDENCE_ROOT: evidenceRoot,
+      },
+    });
+
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(
+      await import("node:fs/promises").then(({ access }) =>
+        access(marker).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    ).toBe(true);
+    const context = join(labRoot, "build-context-product-entry-test");
+    const manifest = JSON.parse(
+      await import("node:fs/promises").then(({ readFile }) =>
+        readFile(join(context, "plugin", "package.json"), "utf8"),
+      ),
+    ) as { exports: { "./tui": { default: string } } };
+    expect(manifest.exports["./tui"].default).toBe("./dist/tui.js");
+    expect(
+      await import("node:fs/promises").then(({ readdir }) =>
+        readdir(join(context, "plugin", "dist")),
+      ),
+    ).toEqual(["passive-launcher.js", "tui.js"]);
+  });
 });
