@@ -900,6 +900,73 @@ describe("Native management opt-in and profile gating", () => {
     );
   });
 
+  describe("2.5.1 limited-use automatic Idle Close", () => {
+    const limited = {
+      HERDR_CHILD_PANES: "true",
+      HERDR_CHILD_PANES_LIMITED_USE: "1",
+      HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service-2.5.1",
+      HERDR_CHILD_PANES_MAX: "1",
+    };
+
+    async function attachFirstChild(w: Awaited<ReturnType<typeof world>>) {
+      await vi.waitFor(() => expect(w.listeners.size).toBe(1));
+      w.created("child", w.rootId);
+      w.active("child");
+      await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(1), { timeout: 3_000 });
+      await settle(100);
+    }
+
+    it.each([
+      ["without the isolated Lab opt-in", { HERDR_RUNTIME_LAB_ID: "lab-1" }],
+      [
+        "with an invalid Lab id",
+        { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1", HERDR_RUNTIME_LAB_ID: "../x" },
+      ],
+      ["without a Lab id", { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1" }],
+      [
+        "with a non-exact opt-in value",
+        { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "true", HERDR_RUNTIME_LAB_ID: "lab-1" },
+      ],
+    ])("keeps the child pane when idle %s", async (_name, extra) => {
+      const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
+      await w.startRoot({}, { ...limited, ...extra });
+      await attachFirstChild(w);
+      w.idle("child");
+      await settle(500);
+      expect(w.mutations("pane close")).toHaveLength(0);
+      expect(w.panes.has("child-pane-1")).toBe(true);
+    });
+
+    it("idle-closes only the child pane, recovers capacity once and attaches the next child", async () => {
+      const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
+      const { root } = await w.startRoot(
+        {},
+        { ...limited, HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1", HERDR_RUNTIME_LAB_ID: "lab-1" },
+      );
+      await attachFirstChild(w);
+      expect(root.showToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "隔離Lab限定で自動Idle Closeを有効にして管理を開始しました。",
+        }),
+      );
+
+      w.idle("child");
+      await vi.waitFor(() => expect(w.mutations("pane close")).toHaveLength(1), {
+        timeout: 3_000,
+      });
+      expect(w.mutations("pane close")[0]?.args).toContain("child-pane-1");
+      expect(w.panes.has("child-pane-1")).toBe(false);
+      expect(w.panes.has("root")).toBe(true);
+
+      // MAX=1: the freed slot admits the next, unrelated child.
+      w.created("child-b", w.rootId);
+      w.active("child-b");
+      await vi.waitFor(() => expect(w.mutations("pane run")).toHaveLength(2), { timeout: 3_000 });
+      expect(w.mutations("pane split")).toHaveLength(2);
+      expect(w.mutations("pane close")).toHaveLength(1);
+    });
+  });
+
   it("does not start limited management when the explicit feature switch is false", async () => {
     const w = await world({ version: "2.5.1" });
     await w.startRoot(

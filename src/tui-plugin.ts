@@ -85,6 +85,7 @@ function resolveManagement(
   if (!profile || activation.kind === "denied") return;
   const limitedUseOptIn = activation.kind === "limited";
   return createNativeManagement({
+    isolatedIdleClose: limitedUseOptIn && isolatedIdleCloseSelected(env),
     ctx,
     herdr,
     config,
@@ -96,6 +97,18 @@ function resolveManagement(
     completionTimeoutMs: deps.completionTimeoutMs,
     completionPollMs: deps.completionPollMs,
   });
+}
+
+/**
+ * Automatic Idle Close stays disabled in the limited-use policy. Only an isolated
+ * Runtime Lab, identified by a valid lab id plus an exact opt-in value, may enable
+ * it. This never relaxes a guard: every close still needs fresh child evidence.
+ */
+function isolatedIdleCloseSelected(env: NodeJS.ProcessEnv): boolean {
+  return (
+    env.HERDR_CHILD_PANES_LAB_IDLE_CLOSE === "1" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(env.HERDR_RUNTIME_LAB_ID ?? "")
+  );
 }
 
 function explicitlyEnabled(value: string | undefined): boolean {
@@ -343,7 +356,8 @@ function showActivationDiagnostic(
     | "authentication-not-established"
     | "ownership-not-established"
     | "management-started"
-    | "limited-management-started",
+    | "limited-management-started"
+    | "isolated-idle-close-started",
 ): void {
   const message: Record<typeof status, string> = {
     "profile-unset": "認証Profileが未設定です。",
@@ -357,6 +371,7 @@ function showActivationDiagnostic(
     "ownership-not-established": "Root Paneの所有権を確認できません。",
     "management-started": "Child Pane管理を開始しました。",
     "limited-management-started": "限定管理を開始しました。自動Idle Closeは無効です。",
+    "isolated-idle-close-started": "隔離Lab限定で自動Idle Closeを有効にして管理を開始しました。",
   };
   try {
     ctx.ui.toast.show({

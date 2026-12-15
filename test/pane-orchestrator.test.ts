@@ -193,6 +193,108 @@ describe("limited-use idle close policy", () => {
   });
 });
 
+describe("idle close capacity recovery", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function idleClose(fixture: Fixture, sessionId: string): Promise<void> {
+    await fixture.orchestrator.handleEvent(statusEvent(sessionId, "idle"));
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+
+  it("MAX=1: idle close frees the only slot once and admits the next child", async () => {
+    const fixture = createFixture({ maxPanes: 1 });
+    fixture.splitPane.mockResolvedValueOnce("pane-a").mockResolvedValueOnce("pane-b");
+    await attachChildById(fixture, "ses_a");
+    await attachChildById(fixture, "ses_blocked");
+    expect(fixture.registry.get("ses_blocked")?.state).toBe("ignored");
+
+    await idleClose(fixture, "ses_a");
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+    expect(fixture.closePane).toHaveBeenCalledWith("pane-a");
+    expect(fixture.registry.get("ses_a")?.state).toBe("reopenable");
+    expect(fixture.registry.paneCapacityCount()).toBe(0);
+
+    // A duplicate idle after the close neither closes nor releases anything again.
+    await idleClose(fixture, "ses_a");
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+
+    await attachChildById(fixture, "ses_b");
+    expect(fixture.registry.get("ses_b")?.state).toBe("attached");
+    expect(fixture.registry.paneCapacityCount()).toBe(1);
+    expect(fixture.closePane).not.toHaveBeenCalledWith("pane-b");
+    await fixture.orchestrator.dispose();
+  });
+
+  it("MAX=2: closing one child frees only its slot and leaves the other untouched", async () => {
+    const fixture = createFixture({ maxPanes: 2 });
+    fixture.splitPane
+      .mockResolvedValueOnce("pane-a")
+      .mockResolvedValueOnce("pane-b")
+      .mockResolvedValueOnce("pane-c");
+    await attachChildById(fixture, "ses_a");
+    await attachChildById(fixture, "ses_b");
+    await attachChildById(fixture, "ses_over");
+    expect(fixture.registry.get("ses_over")?.state).toBe("ignored");
+    expect(fixture.registry.paneCapacityCount()).toBe(2);
+
+    await idleClose(fixture, "ses_a");
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+    expect(fixture.closePane).toHaveBeenCalledWith("pane-a");
+    expect(fixture.registry.get("ses_a")?.state).toBe("reopenable");
+    expect(fixture.registry.get("ses_b")?.state).toBe("attached");
+    expect(fixture.registry.paneCapacityCount()).toBe(1);
+
+    await attachChildById(fixture, "ses_c");
+    expect(fixture.registry.get("ses_c")?.state).toBe("attached");
+    expect(fixture.registry.paneCapacityCount()).toBe(2);
+
+    // The limit is still enforced after the replacement.
+    await attachChildById(fixture, "ses_d");
+    expect(fixture.registry.get("ses_d")?.state).toBe("ignored");
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+    await fixture.orchestrator.dispose();
+  });
+
+  it("keeps capacity and refuses new children when the idle close fails", async () => {
+    const fixture = createFixture({ maxPanes: 1, closeRetries: 0 });
+    fixture.closePane.mockResolvedValue(false);
+    await attachChildById(fixture, "ses_a");
+
+    await idleClose(fixture, "ses_a");
+    expect(fixture.registry.get("ses_a")).toMatchObject({
+      state: "failed",
+      failureReason: "close_failed",
+    });
+    expect(fixture.registry.paneCapacityCount()).toBe(1);
+
+    await attachChildById(fixture, "ses_b");
+    expect(fixture.registry.get("ses_b")?.state).toBe("ignored");
+    expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+    await fixture.orchestrator.dispose();
+  });
+
+  it("does not close a child that becomes active again before the grace period ends", async () => {
+    const fixture = createFixture({ maxPanes: 1 });
+    await attachChildById(fixture, "ses_a");
+
+    await fixture.orchestrator.handleEvent(statusEvent("ses_a", "idle"));
+    await vi.advanceTimersByTimeAsync(500);
+    await fixture.orchestrator.handleEvent(statusEvent("ses_a", "active"));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(fixture.closePane).not.toHaveBeenCalled();
+    expect(fixture.registry.get("ses_a")?.state).toBe("attached");
+    expect(fixture.registry.paneCapacityCount()).toBe(1);
+    await fixture.orchestrator.dispose();
+  });
+});
+
 describe("runtime lifecycle diagnostics", () => {
   beforeEach(() => {
     vi.useFakeTimers();

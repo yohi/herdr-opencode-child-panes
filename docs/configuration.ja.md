@@ -31,6 +31,7 @@ Native TUIのライフサイクル設定は環境変数から読み込まれま�
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`、`right`、`down` | 後方互換性のためにパースされます。固定レイアウトでは最初の子を右方向に、追加の子を右カラム内で下方向に分割するため、この値はレイアウトに影響しません。 |
 | `HERDR_CHILD_PANES_AUTH_PROFILE` | _(未設定)_ | カタログに登録された認証Profile ID | Native TUI専用です。固定CatalogのProfileを選択し、Profileを承認する機能ではありません。2.5.1限定利用では`candidate-a-local-service-2.5.1`を指定します。 |
 | `HERDR_CHILD_PANES_LIMITED_USE` | _(未設定)_ | `1`のみ | `HERDR_CHILD_PANES=true`も明示された場合に限り、固定2.5.1限定利用を選択します。Catalog状態、認証、所有権、Executable Attestationは変更しません。他のProfileでは無視します。 |
+| `HERDR_CHILD_PANES_LAB_IDLE_CLOSE` | _(未設定)_ | `1`のみ | 隔離Runtime Lab専用です。限定利用かつ有効な`HERDR_RUNTIME_LAB_ID`がある場合に限り、自動Idle Closeを再有効化します。Closeは常にGuardの全検証を通ります。それ以外では無視します。本番用ではありません。 |
 | `HERDR_CHILD_PANES_DEBUG` | `false` | `true`、`false`、`0`、`1`、`yes`、`no` | 値が前後に空白のない`true`、`1`、`yes`（大文字小文字を区別しない）の場合だけ、固定分類のRuntime診断を有効化します。 |
 
 ## フォールバック動作
