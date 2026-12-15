@@ -20,15 +20,59 @@
 
 ## Runtime診断File
 
-`HERDR_CHILD_PANES_DEBUG=true`（または前後に空白のない`1`／`yes`。大文字小文字は区別しません）を指定すると、許可済みRuntime Eventと結果を`$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`へ書き込みます。記録するのは固定分類、一時的な数値相関値、制限された時間／件数／真偽値だけです。Credential、Session ID、Pane ID、会話／Tool内容、任意Event Payload、例外文は含めず、TUIのstdout／stderrにも出しません。
-
-DirectoryとFileの権限はそれぞれ`0700`と`0600`です。所有者、権限、File形式、Symlinkの検査に失敗した場合は書き込みを拒否し、容量が1 MiBに達すると追記を停止します。同じOSユーザーから読めるローカルDataです。削除する場合は、Logだけを次のCommandで消してください。
+`HERDR_CHILD_PANES_DEBUG=true`（または前後に空白のない`1`／`yes`。大文字小文字は区別しません）を指定すると、許可済みRuntime Eventと結果を次の場所へ書き込みます。
 
 ```sh
-rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl"
+$HOME/.local/state/opencode-herdr-child-panes/diagnostics/instances/<runtime-instance-id>/runtime-diagnostics.jsonl
 ```
 
-診断を消す目的で親の所有権／Recovery state Directoryを削除しないでください。診断の書き込み失敗は無視し、Pane管理を妨げません。
+Runtime InstanceごとにUUIDのDirectoryを使います。RootとChildのRecordは診断専用Runtime Instance IDと一時的なRoot／Child数値相関値を共有し、Passive Child Launcherもその値を引き継ぎます。RecordにはRuntime Instance ID、Process ID、Process開始時刻、Build Identity、時刻、許可済みの結果を含みます。相関値は観測専用で、所有権や実行権限を与えません。
+
+Recordに含むのは固定分類、一時的な数値相関値、制限された時間／件数／真偽値だけです。Credential、Session ID、Pane ID、会話／Tool内容、任意Event Payload、例外文は含みません。診断状態の警告には固定された非機密文だけを使い、stderrへ出力します。診断の失敗によってPane管理の結果は変わりません。
+
+DirectoryとFileの権限はそれぞれ`0700`と`0600`です。所有者、権限、File形式、Symlinkの検査に失敗した場合は書き込みを拒否します。Instance単位の容量は256 KiB、`diagnostics`以下の合計容量は8 MiBです。優先度の低いSummary Recordは、重要Record用の予約枠（Instanceごとに16 KiB、合計1 MiB）を消費しません。Noise Eventは128件単位でSummaryにします。
+
+非同期Writerの待機量は実行中の書き込みを含めて64 KiBまでで、重要Record用に最大16 KiBを予約します。受け入れられなかったRecordは破棄され、書き込み済みとして扱いません。Pane管理を止めることもありません。待機Queueの逼迫時は、Instanceごとに最大1回の警告を出します。Instanceまたは合計容量の上限を検出すると、そのRuntime Instanceは以後の診断I/Oを停止します。容量上限を緩和して復旧することはありません。
+
+Quota書き込みでは`diagnostics`直下の共有`.quota-lock` Directoryを使います。Lock取得は5 ms間隔で最大20回試行します。取得できない場合は診断を停止し、固定警告を1回出します。Lockを削除したり、他のWriterから奪ったりしません。プロセスの異常終了後にLockが残ることがあります。診断の停止やRecordの欠落は、Runtime起動、認証、所有権検証、Pane操作の失敗を意味しません。同様に診断Recordがないことも、それらの処理が成功した証拠にはなりません。
+
+旧形式の単一Logは`$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`です。既存Logは保持し、移行・上書きしません。`diagnostics`以下に残るため、合計Quotaには引き続き含まれます。
+
+### 診断Evidenceの保全・確認・整理
+
+整理前に、対象のInstance Directoryへ書き込むRuntimeを停止してください。所有者だけが読める新規Archive先へ退避し、既存Archiveは上書きしないでください。`INSTANCE_ID`には対象のUUIDを、`ARCHIVE_ROOT`には未使用の場所を指定します。
+
+```sh
+umask 077
+test ! -e "$ARCHIVE_ROOT"
+mkdir -m 700 -- "$ARCHIVE_ROOT"
+cp -R -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/instances/$INSTANCE_ID" "$ARCHIVE_ROOT/"
+```
+
+退避が完了したことを確認した後に限り、Quotaを空けるため対象のJSONL Fileだけを削除できます。親Directoryは削除しないでください。
+
+```sh
+rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/instances/$INSTANCE_ID/runtime-diagnostics.jsonl"
+```
+
+`diagnostics`、`instances`、その親Directoryを一括削除しないでください。別領域にある所有権／Recovery state（`$HOME/.local/state/opencode-herdr-child-panes/recovery`）も削除してはいけません。診断と所有権／Recovery stateは別のデータです。
+
+### 残留Quota Lockの復旧
+
+古いLockの自動復旧は行いません。Lock自体にはProcessの生存性を安全に確認できる情報がないため、経過時間やPIDだけを理由に削除してはいけません。対象Runtime Writerを停止し、このDiagnostics Rootへ書き込めるProcessが残っていないことを別途確認してください。確認できない場合はLockを保持し、診断を停止したままにします。Writerが残っていないと確認できた後に限り、対象Lockが実Directoryで、現在のUserが所有し、Privateな権限であることを調べて削除します。
+
+```sh
+set -eu
+DIAGNOSTICS_ROOT="$HOME/.local/state/opencode-herdr-child-panes/diagnostics"
+LOCK="$DIAGNOSTICS_ROOT/.quota-lock"
+test -d "$LOCK"
+test ! -L "$LOCK"
+test "$(stat -c '%u' -- "$LOCK")" = "$(id -u)"
+test "$(stat -c '%a' -- "$LOCK")" = 700
+rmdir -- "$LOCK"
+```
+
+再帰削除を使わず、生存中のWriterがいる可能性がある場合はLockを消さないでください。所有権／Recovery Markerも削除しないでください。確認または`rmdir`に失敗した場合は強制復旧せず、対象を保持して調査してください。
 
 許可リストに登録されたライフサイクルEventにより、RootとChildの動作を区別できます。
 

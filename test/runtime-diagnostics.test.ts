@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeDiagnostics } from "../src/runtime-diagnostics.js";
 
 const directories: string[] = [];
@@ -78,6 +78,91 @@ describe("createRuntimeDiagnostics", () => {
     await diagnostics.flush();
 
     expect((await lstat(diagnostics.path())).size).toBeLessThanOrEqual(120);
+  });
+
+  it("bounds pending records while the quota lock is held", async () => {
+    const directory = await createDirectory();
+    const diagnostics = createRuntimeDiagnostics({
+      enabled: true,
+      directory,
+      maxPendingBytes: 1_024,
+    });
+    await mkdir(join(directory, ".quota-lock"), { mode: 0o700 });
+
+    for (let index = 0; index < 1_000; index += 1) {
+      diagnostics.record("activation.setup", "root", { count: index });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await rm(join(directory, ".quota-lock"), { recursive: true });
+    await diagnostics.flush();
+
+    const log = await readFile(diagnostics.path(), "utf8");
+    expect(Buffer.byteLength(log)).toBeLessThanOrEqual(1_024);
+    expect(log.split("\n").filter(Boolean).length).toBeLessThan(10);
+  });
+
+  it("reserves pending capacity for important records when summaries are queued", async () => {
+    const directory = await createDirectory();
+    const diagnostics = createRuntimeDiagnostics({
+      enabled: true,
+      directory,
+      maxPendingBytes: 1_024,
+    });
+    await mkdir(join(directory, ".quota-lock"), { mode: 0o700 });
+
+    for (let index = 0; index < 100; index += 1) {
+      diagnostics.record("diagnostic.summary", "noise-suppressed", {
+        count: index,
+        category: "event.normalization:unsupported",
+      });
+    }
+    diagnostics.record("activation.setup", "root");
+    await rm(join(directory, ".quota-lock"), { recursive: true });
+    await diagnostics.flush();
+
+    const log = await readFile(diagnostics.path(), "utf8");
+    expect(log).toContain('"event":"activation.setup"');
+    expect(Buffer.byteLength(log)).toBeLessThanOrEqual(1_024);
+  });
+
+  it("releases pending accounting after a write failure", async () => {
+    const directory = await createDirectory();
+    const diagnostics = createRuntimeDiagnostics({
+      enabled: true,
+      directory,
+      maxPendingBytes: 1_024,
+    });
+    const logPath = diagnostics.path();
+    await mkdir(dirname(logPath), { mode: 0o700, recursive: true });
+    await mkdir(logPath, { mode: 0o700 });
+
+    diagnostics.record("activation.setup", "root");
+    await diagnostics.flush();
+
+    await rm(logPath, { recursive: true });
+    diagnostics.record("activation.setup", "root");
+    await diagnostics.flush();
+
+    expect((await readFile(logPath, "utf8")).match(/"event":"activation\.setup"/g)).toHaveLength(1);
+  });
+
+  it("does not propagate diagnostic warning failures to its caller", async () => {
+    const directory = await createDirectory();
+    const diagnostics = createRuntimeDiagnostics({
+      enabled: true,
+      directory,
+      maxPendingBytes: 0,
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {
+      throw new Error("diagnostic warning sink failed");
+    });
+
+    try {
+      expect(() => diagnostics.record("activation.setup", "root")).not.toThrow();
+      await expect(diagnostics.flush()).resolves.toBeUndefined();
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it("assigns each process a unique runtime instance and records process and build identity", async () => {
@@ -218,7 +303,12 @@ describe("createRuntimeDiagnostics", () => {
       }),
     );
 
-    expect(outcomes).toEqual(outcomes.map(() => ({ code: 0, stderr: "" })));
+    expect(outcomes.map(({ code }) => code)).toEqual(outcomes.map(() => 0));
+    for (const { stderr } of outcomes) {
+      expect(stderr.trim()).toMatch(
+        /^(|herdr-opencode-child-panes: Runtime diagnostics paused after reaching a configured storage quota\. Pane management continues\.)$/,
+      );
+    }
     const logPath = join(directory, "instances", instanceId, "runtime-diagnostics.jsonl");
     expect((await stat(logPath)).size).toBeLessThanOrEqual(4096);
     const lines = (await readFile(logPath, "utf8")).trim().split("\n");
@@ -288,5 +378,25 @@ describe("createRuntimeDiagnostics", () => {
 
     expect(() => diagnostics.record("management.start", "started")).not.toThrow();
     await expect(diagnostics.flush()).resolves.toBeUndefined();
+  });
+
+  it("stops retrying a residual quota lock after a bounded wait", async () => {
+    const directory = await createDirectory();
+    const diagnostics = createRuntimeDiagnostics({
+      enabled: true,
+      directory,
+      quotaLockAttempts: 2,
+      quotaLockRetryMs: 1,
+    });
+    await mkdir(join(directory, ".quota-lock"), { mode: 0o700 });
+
+    diagnostics.record("activation.setup", "root");
+    await diagnostics.flush();
+    await expect(lstat(join(directory, ".quota-lock"))).resolves.toBeDefined();
+    await rm(join(directory, ".quota-lock"), { recursive: true });
+    diagnostics.record("activation.setup", "root");
+    await diagnostics.flush();
+
+    await expect(lstat(diagnostics.path())).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

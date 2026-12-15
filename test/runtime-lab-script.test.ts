@@ -163,4 +163,79 @@ describe("runtime lab operations", () => {
       ),
     ).toBe(false);
   });
+
+  it("rejects invalid Lab IDs before Docker or Lab directory operations", async () => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const marker = join(temporary, "docker-called");
+    const fakeDocker = join(bin, "docker");
+    const labRoot = join(temporary, "labs");
+    await import("node:fs/promises").then(({ mkdir }) => mkdir(bin));
+    await writeFile(fakeDocker, `#!/bin/sh\n: > "${marker}"\nexit 0\n`);
+    chmodSync(fakeDocker, 0o700);
+
+    const invalidIds: Array<string | undefined> = [undefined, "", "../invalid", "a".repeat(49)];
+    for (const id of invalidIds) {
+      for (const operation of ["stop", "cleanup"]) {
+        const env = {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          HERDR_RUNTIME_LAB_ROOT: labRoot,
+          HERDR_RUNTIME_EVIDENCE_ROOT: join(temporary, "evidence"),
+        };
+        if (id === undefined) env.HERDR_RUNTIME_LAB_ID = undefined;
+        else env.HERDR_RUNTIME_LAB_ID = id;
+
+        const result = spawnSync("bash", ["scripts/runtime-lab.sh", operation], {
+          cwd: process.cwd(),
+          encoding: "utf8",
+          env,
+        });
+
+        expect(result.status, `${operation} with Lab ID ${String(id)}`).not.toBe(0);
+        expect(
+          await import("node:fs/promises").then(({ access }) =>
+            access(marker).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        ).toBe(false);
+        expect(
+          await import("node:fs/promises").then(({ access }) =>
+            access(labRoot).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        ).toBe(false);
+      }
+    }
+  });
+
+  it("preserves valid Lab ID naming for Docker targets", async () => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const argumentsFile = join(temporary, "docker-arguments");
+    const fakeDocker = join(bin, "docker");
+    await import("node:fs/promises").then(({ mkdir }) => mkdir(bin));
+    await writeFile(fakeDocker, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${argumentsFile}"\n`);
+    chmodSync(fakeDocker, 0o700);
+
+    const result = spawnSync("bash", ["scripts/runtime-lab.sh", "stop"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HERDR_RUNTIME_LAB_ID: "valid-lab_1",
+      },
+    });
+
+    expect(result.status).toBe(0);
+    const dockerArguments = await import("node:fs/promises").then(({ readFile }) =>
+      readFile(argumentsFile, "utf8"),
+    );
+    expect(dockerArguments).toContain("herdr-opencode251-runtime-lab-valid-lab_1");
+  });
 });

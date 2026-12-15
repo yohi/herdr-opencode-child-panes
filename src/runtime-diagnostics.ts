@@ -286,6 +286,9 @@ export function createRuntimeDiagnostics(options: {
   readonly directory?: string;
   readonly maxBytes?: number;
   readonly maxTotalBytes?: number;
+  readonly maxPendingBytes?: number;
+  readonly quotaLockAttempts?: number;
+  readonly quotaLockRetryMs?: number;
   readonly runtimeInstanceId?: string;
   readonly buildIdentity?: string;
   readonly processStartedAt?: string;
@@ -304,10 +307,29 @@ export function createRuntimeDiagnostics(options: {
   const instancesDirectory = directory ? join(directory, "instances") : "";
   const instanceDirectory = instancesDirectory ? join(instancesDirectory, instanceId) : "";
   const logPath = instanceDirectory ? join(instanceDirectory, "runtime-diagnostics.jsonl") : "";
-  const maxBytes = options.maxBytes ?? 262_144;
-  const maxTotalBytes = options.maxTotalBytes ?? 8_388_608;
+  const maxBytes =
+    options.maxBytes === undefined || !Number.isFinite(options.maxBytes)
+      ? 262_144
+      : Math.min(262_144, Math.max(0, Math.floor(options.maxBytes)));
+  const maxTotalBytes =
+    options.maxTotalBytes === undefined || !Number.isFinite(options.maxTotalBytes)
+      ? 8_388_608
+      : Math.min(8_388_608, Math.max(0, Math.floor(options.maxTotalBytes)));
   const perInstanceCriticalReserve = Math.min(16_384, Math.floor(maxBytes / 10));
   const totalCriticalReserve = Math.min(1_048_576, Math.floor(maxTotalBytes / 4));
+  const maxPendingBytes =
+    options.maxPendingBytes === undefined || !Number.isFinite(options.maxPendingBytes)
+      ? 65_536
+      : Math.min(1_048_576, Math.max(0, Math.floor(options.maxPendingBytes)));
+  const pendingCriticalReserve = Math.min(16_384, Math.floor(maxPendingBytes / 4));
+  const quotaLockAttempts =
+    options.quotaLockAttempts === undefined || !Number.isFinite(options.quotaLockAttempts)
+      ? 20
+      : Math.min(20, Math.max(1, Math.floor(options.quotaLockAttempts)));
+  const quotaLockRetryMs =
+    options.quotaLockRetryMs === undefined || !Number.isFinite(options.quotaLockRetryMs)
+      ? 5
+      : Math.min(5, Math.max(1, Math.floor(options.quotaLockRetryMs)));
   const processStartedAt =
     options.processStartedAt ?? new Date(Date.now() - process.uptime() * 1_000).toISOString();
   const rootCorrelation =
@@ -322,8 +344,27 @@ export function createRuntimeDiagnostics(options: {
   let nextChildCorrelation =
     initialChildCorrelation === undefined ? 1 : initialChildCorrelation + 1;
   let queue: Promise<void> = Promise.resolve();
+  let pendingBytes = 0;
+  let diagnosticsStopped = false;
+  let stopWarningIssued = false;
+  let queueWarningIssued = false;
   const noise = new Map<string, number>();
   const noiseBatchSize = 128;
+
+  function warn(message: string): void {
+    try {
+      console.warn(`herdr-opencode-child-panes: ${message} Pane management continues.`);
+    } catch {
+      // Diagnostic status reporting must not affect pane management.
+    }
+  }
+
+  function stopDiagnostics(message: string): void {
+    diagnosticsStopped = true;
+    if (stopWarningIssued) return;
+    stopWarningIssued = true;
+    warn(message);
+  }
 
   function correlateChild(sessionId: string): number {
     const existing = childCorrelations.get(sessionId);
@@ -372,7 +413,7 @@ export function createRuntimeDiagnostics(options: {
 
   async function withQuotaLock<T>(action: () => Promise<T>): Promise<T | undefined> {
     const lock = join(directory, ".quota-lock");
-    for (let attempt = 0; attempt < 200; attempt += 1) {
+    for (let attempt = 0; attempt < quotaLockAttempts; attempt += 1) {
       try {
         await mkdir(lock, { mode: 0o700 });
         try {
@@ -390,17 +431,19 @@ export function createRuntimeDiagnostics(options: {
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (attempt + 1 < quotaLockAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, quotaLockRetryMs));
+        }
       }
     }
   }
 
   async function append(line: string, critical: boolean): Promise<void> {
-    if (!directory) return;
+    if (diagnosticsStopped || !directory) return;
     if (typeof process.getuid !== "function") return;
     const uid = process.getuid();
     if (!(await ensurePrivateDirectory(instanceDirectory))) return;
-    await withQuotaLock(async () => {
+    const result = await withQuotaLock(async () => {
       const handle = await open(
         logPath,
         constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
@@ -418,13 +461,22 @@ export function createRuntimeDiagnostics(options: {
           (fileStat.mode & 0o077) !== 0 ||
           fileStat.size + lineBytes > instanceLimit ||
           (await totalBytes(directory)) + lineBytes > totalLimit
-        )
-          return;
+        ) {
+          return "quota-exhausted" as const;
+        }
         await handle.writeFile(line, "utf8");
+        return "written" as const;
       } finally {
         await handle.close();
       }
     });
+    if (result === undefined) {
+      stopDiagnostics(
+        "Runtime diagnostics paused because the quota lock remained unavailable; do not remove it until no writer is running.",
+      );
+    } else if (result === "quota-exhausted") {
+      stopDiagnostics("Runtime diagnostics paused after reaching a configured storage quota.");
+    }
   }
 
   function writeRecord(
@@ -469,7 +521,28 @@ export function createRuntimeDiagnostics(options: {
     };
     const line = `${JSON.stringify(safe)}\n`;
     const critical = event !== "diagnostic.summary";
-    queue = queue.then(() => append(line, critical)).catch(() => undefined);
+    if (diagnosticsStopped) return;
+    const lineBytes = Buffer.byteLength(line);
+    const pendingLimit = critical ? maxPendingBytes : maxPendingBytes - pendingCriticalReserve;
+    if (pendingBytes + lineBytes > pendingLimit) {
+      if (critical) {
+        if (!queueWarningIssued) {
+          queueWarningIssued = true;
+          warn("Runtime diagnostics dropped records after reaching the pending-write limit.");
+        }
+      }
+      return;
+    }
+    pendingBytes += lineBytes;
+    queue = queue
+      .then(async () => {
+        try {
+          await append(line, critical);
+        } finally {
+          pendingBytes -= lineBytes;
+        }
+      })
+      .catch(() => undefined);
   }
 
   function drainNoise(): void {

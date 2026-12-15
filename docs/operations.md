@@ -22,15 +22,59 @@ The plugin logs lifecycle events and warnings:
 
 ## Runtime diagnostic file
 
-With `HERDR_CHILD_PANES_DEBUG=true` (or exact `1` / `yes`, case-insensitive), the plugin writes allowlisted runtime events and outcomes to `$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl`. The file contains only fixed categories and numeric temporary correlation values plus bounded timing/count/boolean fields. It excludes credentials, session and pane IDs, conversation/tool content, arbitrary event payloads, and exception messages; it is not written to TUI stdout/stderr.
+With `HERDR_CHILD_PANES_DEBUG=true` (or exact `1` / `yes`, case-insensitive), the plugin writes allowlisted runtime events and outcomes under:
 
-The directory and file use `0700` and `0600` permissions. Writes fail closed on ownership, permission, file-type, or symlink mismatches, and stop when the file reaches 1 MiB. This data is local and readable by the same OS user. Remove only the log with:
-
-```sh
-rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl"
+```text
+$HOME/.local/state/opencode-herdr-child-panes/diagnostics/instances/<runtime-instance-id>/runtime-diagnostics.jsonl
 ```
 
-Do not delete the parent ownership/recovery state directory to clear diagnostics. Diagnostic write failures are intentionally ignored and do not block pane management.
+Each Runtime instance has its own UUID directory. Root and Child records share the diagnostic-only runtime instance ID and opaque numeric Root/Child correlations; the passive Child launcher inherits those values. Records also contain the Runtime instance ID, process ID, process start time, build identity, timestamp, and allowlisted outcome. The correlations are observational only and confer no ownership or execution authority.
+
+The files contain only fixed categories and numeric temporary correlation values plus bounded timing/count/boolean fields. They exclude credentials, session and pane IDs, conversation/tool content, arbitrary event payloads, and exception messages. Diagnostic status warnings use fixed, non-secret messages on stderr; pane-management results are not changed by diagnostic failures.
+
+Directories and files use `0700` and `0600` permissions. Writes fail closed on ownership, permission, file-type, or symlink mismatches. Per-instance storage is limited to 256 KiB and aggregate storage under `diagnostics` is limited to 8 MiB. Lower-priority summary records cannot consume the critical-record reserves (16 KiB per instance and 1 MiB aggregate). Noise events are summarized in batches of 128.
+
+The asynchronous writer has a 64 KiB pending-byte limit, including active writes, and reserves up to 16 KiB for important records. Records that cannot be admitted are dropped, not represented as written, and do not block pane management. A warning is emitted at most once per instance for pending-queue pressure. After a writer observes its per-instance or aggregate storage quota as full, that Runtime instance stops further diagnostic I/O. Existing quotas are not increased to recover capacity.
+
+Quota writes use the shared `.quota-lock` directory under `diagnostics`. Lock acquisition retries at most 20 times with 5 ms between attempts. If the lock remains unavailable, the writer stops diagnostics and emits one fixed warning; it does not delete or take over the lock. A lock can remain after an abrupt process exit. Diagnostic unavailability or dropped records do not mean that Runtime startup, authentication, ownership checks, or Pane operations failed; conversely, missing diagnostic records are not evidence that those operations succeeded.
+
+The `$HOME/.local/state/opencode-herdr-child-panes/diagnostics/runtime-diagnostics.jsonl` path is the legacy single-log location. Existing legacy logs are preserved and not migrated or overwritten. They continue to count toward the aggregate quota because they remain under `diagnostics`.
+
+### Preserve, inspect, and clean diagnostic evidence safely
+
+Treat diagnostic logs as evidence. Before cleanup, stop the exact Runtime instance that writes the selected instance directory. Archive into a new, owner-only destination; do not overwrite an existing archive. For example, after setting `INSTANCE_ID` to the exact UUID and choosing a new `ARCHIVE_ROOT`:
+
+```sh
+umask 077
+test ! -e "$ARCHIVE_ROOT"
+mkdir -m 700 -- "$ARCHIVE_ROOT"
+cp -R -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/instances/$INSTANCE_ID" "$ARCHIVE_ROOT/"
+```
+
+Only after confirming the archive is complete, remove the selected JSONL file—not its parent directory—to free quota:
+
+```sh
+rm -- "$HOME/.local/state/opencode-herdr-child-panes/diagnostics/instances/$INSTANCE_ID/runtime-diagnostics.jsonl"
+```
+
+Do not bulk-delete `diagnostics`, `instances`, or any parent directory. Do not delete the separate ownership/recovery state at `$HOME/.local/state/opencode-herdr-child-panes/recovery`; diagnostics and ownership/recovery state are distinct.
+
+### Recover a residual quota lock
+
+Automatic stale-lock recovery is intentionally not provided. The lock contains no reliable process-liveness proof, so age or PID alone is not a safe reason to remove it. First stop the exact Runtime writer and independently confirm that no process can still write to this diagnostics root. If that cannot be established, leave the lock untouched and keep diagnostics stopped. Once no writer remains, inspect the exact lock and remove it only if it is a real directory owned by the current user with private permissions:
+
+```sh
+set -eu
+DIAGNOSTICS_ROOT="$HOME/.local/state/opencode-herdr-child-panes/diagnostics"
+LOCK="$DIAGNOSTICS_ROOT/.quota-lock"
+test -d "$LOCK"
+test ! -L "$LOCK"
+test "$(stat -c '%u' -- "$LOCK")" = "$(id -u)"
+test "$(stat -c '%a' -- "$LOCK")" = 700
+rmdir -- "$LOCK"
+```
+
+Do not use recursive removal, do not remove the lock while any writer may be alive, and do not remove any ownership/recovery marker. If inspection or `rmdir` fails, preserve the path and investigate rather than forcing recovery.
 
 The allowlisted lifecycle events make Root and Child activity distinguishable:
 

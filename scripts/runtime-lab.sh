@@ -36,15 +36,15 @@ lab_id() {
 }
 
 lab_image() {
-  printf 'herdr-opencode251-runtime-lab:%s' "$(lab_id)"
+  printf 'herdr-opencode251-runtime-lab:%s' "$LAB_ID"
 }
 
 lab_container() {
-  printf 'herdr-opencode251-runtime-lab-%s' "$(lab_id)"
+  printf 'herdr-opencode251-runtime-lab-%s' "$LAB_ID"
 }
 
 context_dir() {
-  printf '%s/build-context-%s' "$LAB_ROOT" "$(lab_id)"
+  printf '%s/build-context-%s' "$LAB_ROOT" "$LAB_ID"
 }
 
 require_build() {
@@ -116,7 +116,7 @@ build_lab() {
 
 start_lab() {
   local id image container
-  id=$(lab_id)
+  id=$LAB_ID
   image=$(lab_image)
   container=$(lab_container)
   docker image inspect "$image" >/dev/null 2>&1 || {
@@ -166,14 +166,14 @@ start_lab() {
 attach_lab() {
   local container id
   container=$(lab_container)
-  id=$(lab_id)
+  id=$LAB_ID
   docker exec -it "$container" herdr --session "issue68-$id"
 }
 
 start_root() {
   local container id socket snapshot pane_id
   container=$(lab_container)
-  id=$(lab_id)
+  id=$LAB_ID
   socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
   snapshot=$(docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" herdr api snapshot)
   pane_id=$(printf '%s\n' "$snapshot" | python3 -c '
@@ -210,7 +210,7 @@ start_observer() {
 run_smoke() {
   local container id socket snapshot pane_id config_path
   container=$(lab_container)
-  id=$(lab_id)
+  id=$LAB_ID
   socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
   config_path=/home/issue68-lab/.config/herdr/config.toml
   docker inspect "$container" >/dev/null
@@ -262,7 +262,7 @@ copy_diagnostics_if_present() {
 
 collect_evidence() {
   local id container destination config_path diagnostics_path
-  id=$(lab_id)
+  id=$LAB_ID
   container=$(lab_container)
   destination="$EVIDENCE_ROOT/runtime-lab-$id"
   config_path=/home/issue68-lab/.config/herdr/config.toml
@@ -317,6 +317,12 @@ cleanup_lab() {
 }
 
 command=${1:-help}
+case "$command" in
+  preflight|build|start|attach|root|smoke|evidence|stop|cleanup)
+    LAB_ID=$(lab_id) || exit $?
+    ;;
+esac
+
 case "$command" in
   help|-h|--help) usage ;;
   preflight) preflight ;;
