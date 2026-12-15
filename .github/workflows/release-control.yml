@@ -20,7 +20,6 @@ jobs:
       issues: read
     outputs:
       asset_file: ${{ steps.pack.outputs.asset_file }}
-      recover_v210: ${{ steps.transition.outputs.recover_v210 }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -31,8 +30,7 @@ jobs:
         with:
           node-version: '20'
           cache: npm
-      - name: Identify pending pre-migration v2.1.0 release
-        id: transition
+      - name: Guard against publishing an earlier pending release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -43,30 +41,16 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           manifest="$(node -p 'require("./.release-please-manifest.json")["."]')"
           [[ "$version" == "$manifest" ]]
-          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/54")"
-          jq -e '.merged == true and .base.ref == "master" and .merge_commit_sha == "ec5b39c664ec0fb520bbc469f9ec52365af8dc7a"' <<<"$pr" >/dev/null
-          if jq -e '.labels | any(.name == "autorelease: pending")' <<<"$pr" >/dev/null; then
-            [[ "$version" == "2.1.0" ]]
-            git merge-base --is-ancestor b940671c9d96d9dd64f083e4d61156d90de04034 "$GITHUB_SHA"
-            if git show-ref --verify --quiet refs/tags/v2.1.0; then
-              echo 'v2.1.0 tag exists with PR #54 still pending; verify publication before reconciling labels.' >&2
-              exit 1
-            fi
-            echo "recover_v210=true" >> "$GITHUB_OUTPUT"
-          else
-            # Never silently discard the pending release or invent a baseline.
-            git show-ref --verify --quiet refs/tags/v2.1.0
-            jq -e '.labels | any(.name == "autorelease: tagged")' <<<"$pr" >/dev/null
-            gh release view v2.1.0 --json isDraft --jq '.isDraft' | grep -qx false
-            # Do not let a later push tag an earlier failed or untested release merge.
-            gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/pulls" \
-              -f state=closed -f base=master -F per_page=100 |
-              jq -es --arg sha "$GITHUB_SHA" '
-                [ .[][] | select(.merged_at != null and
-                  (.labels | any(.name == "autorelease: pending"))) | .merge_commit_sha ] |
-                length <= 1 and all(.[]; . == $sha)
-              ' >/dev/null
-            echo "recover_v210=false" >> "$GITHUB_OUTPUT"
+          if ! gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=closed -f base=master -F per_page=100 |
+            jq -es --arg sha "$GITHUB_SHA" '
+              length > 0 and all(.[]; type == "array") and
+              ([ .[][] | select(.merged_at != null and
+                (.labels | any(.name == "autorelease: pending"))) | .merge_commit_sha ] |
+                length <= 1 and all(.[]; . == $sha))
+            ' >/dev/null; then
+            echo "::error::An earlier pending release or invalid PR inventory blocks automatic publication. Use the explicit Recover pending release workflow after verifying the current master SHA and version."
+            exit 1
           fi
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -107,7 +91,7 @@ jobs:
     needs: build
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/master' &&
-      ((github.event_name == 'push' && needs.build.result == 'success' && needs.build.outputs.recover_v210 == 'false') ||
+      ((github.event_name == 'push' && needs.build.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && needs.build.result == 'skipped')) }}
     permissions:
       contents: write
@@ -117,80 +101,28 @@ jobs:
     with:
       label_driven: true
 
-  # One-time bridge: Release Please would otherwise tag the old #54 merge,
-  # which predates the CI fix and the manifest. Never move an existing tag.
-  recover-v210:
-    needs: build
-    if: ${{ github.event_name == 'push' && needs.build.result == 'success' && needs.build.outputs.recover_v210 == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-      pull-requests: read
-      issues: read
-    outputs:
-      tag_name: ${{ steps.recover.outputs.tag_name }}
-    steps:
-      - name: Recover approved v2.1.0 on the tested master commit
-        id: recover
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REF" == refs/heads/master ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" == "$GITHUB_SHA" ]]
-          gh api "repos/$GITHUB_REPOSITORY/pulls/54" |
-            jq -e '.merged == true and .merge_commit_sha == "ec5b39c664ec0fb520bbc469f9ec52365af8dc7a" and (.labels | any(.name == "autorelease: pending"))' >/dev/null
-          gh release create v2.1.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
-          echo 'tag_name=v2.1.0' >> "$GITHUB_OUTPUT"
-
   publish:
-    needs: [build, release, recover-v210]
+    needs: [build, release]
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' &&
-      ((needs.release.result == 'success' && needs.release.outputs.release_created == 'true') ||
-      (needs.recover-v210.result == 'success' && needs.recover-v210.outputs.tag_name == 'v2.1.0')) }}
+      needs.release.result == 'success' && needs.release.outputs.release_created == 'true' }}
     permissions:
       contents: read
       packages: write
     uses: yohi/.github/.github/workflows/common-publish-npm.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
     with:
-      tag: ${{ needs.recover-v210.outputs.tag_name || needs.release.outputs.tag_name }}
+      tag: ${{ needs.release.outputs.tag_name }}
       artifact_name: release-package
       asset_file: ${{ needs.build.outputs.asset_file }}
 
   assets:
-    needs: [build, release, recover-v210, publish]
+    needs: [build, release, publish]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.publish.result == 'success' }}
     permissions:
       contents: write
     uses: yohi/.github/.github/workflows/common-release-assets.yml@926a5360f38a9daf9bcb59cfb60c5cf2a178428d
     with:
-      tag: ${{ needs.recover-v210.outputs.tag_name || needs.release.outputs.tag_name }}
+      tag: ${{ needs.release.outputs.tag_name }}
       artifact_name: release-package
       asset_file: ${{ needs.build.outputs.asset_file }}
-
-  finish-recovery:
-    needs: [recover-v210, publish, assets]
-    if: ${{ !cancelled() && needs.recover-v210.result == 'success' && needs.publish.result == 'success' && needs.assets.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      issues: write
-      pull-requests: write
-    steps:
-      - name: Reconcile old Release Please PR after successful publication
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/54/labels" \
-            -f 'labels[]=autorelease: tagged' >/dev/null
-          labels="$(gh api "repos/$GITHUB_REPOSITORY/issues/54/labels")"
-          jq -e 'any(.[]; .name == "autorelease: tagged")' <<<"$labels" >/dev/null
-          if jq -e 'any(.[]; .name == "autorelease: pending")' <<<"$labels" >/dev/null; then
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/54/labels/autorelease%3A%20pending"
-          fi
 

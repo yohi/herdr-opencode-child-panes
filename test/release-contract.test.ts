@@ -114,16 +114,73 @@ describe("release control contract", () => {
     expect(releaseWorkflow).not.toContain("gh release upload --clobber");
   });
 
-  it("reconciles v2.1.0 only after publishing the tested CI artifact", () => {
-    expect(releaseWorkflow).toContain('[[ "$version" == "2.1.0" ]]');
-    expect(releaseWorkflow).toContain("refs/tags/v2.1.0");
+  it("blocks automatic publication of an earlier pending release without a fixed version", () => {
+    expect(releaseWorkflow).not.toContain("refs/tags/v2.1.0");
+    expect(releaseWorkflow).not.toContain("recover-v210");
+    expect(releaseWorkflow).not.toContain("finish-recovery");
     expect(releaseWorkflow).not.toContain("RELEASE_ACCEPTED_PACKAGE_SHA256");
     expect(releaseWorkflow).not.toContain("node scripts/release-approval.mjs --verify-artifact");
     expect(releaseWorkflow).toContain('sha256sum "$package"');
-    expect(releaseWorkflow).toContain("needs: [recover-v210, publish, assets]");
-    expect(releaseWorkflow).toContain("needs.assets.result == 'success'");
-    expect(releaseWorkflow).toContain("labels/autorelease%3A%20pending");
+    expect(releaseWorkflow).toContain('[[ "$version" == "$manifest" ]]');
+    expect(releaseWorkflow).toContain('any(.name == "autorelease: pending")');
     expect(releaseWorkflow).toContain("length <= 1 and all(.[]; . == $sha)");
+    expect(releaseWorkflow).toContain("An earlier pending release or invalid PR inventory");
+    expect(releaseWorkflow).toContain("exit 1");
+  });
+
+  it("requires an explicit master dispatch and binds recovery to the tested artifact", () => {
+    const recovery = readFileSync(".github/workflows/recover-release.yml", "utf8");
+    const recoveryPin = "8ece343c49b0520bf7df94fa7af326b9a1d1bddb";
+    expect(recovery).toContain(
+      `yohi/.github/.github/workflows/common-recover-pending-release.yml@${recoveryPin}`,
+    );
+    const triggers = recovery.slice(recovery.indexOf("on:\n"), recovery.indexOf("permissions:"));
+    expect(triggers).toContain("workflow_dispatch:");
+    expect(triggers).not.toMatch(/^\s*(push|pull_request|pull_request_target|schedule):/m);
+    for (const input of ["expected_sha", "expected_version"]) {
+      expect(triggers).toContain(`${input}:\n`);
+    }
+    expect(recovery).toContain(
+      "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'",
+    );
+    expect(recovery).toContain('"$EXPECTED_SHA" == "$GITHUB_SHA"');
+    expect(recovery).toContain('[[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]');
+    expect(recovery).toContain('git/ref/heads/master" --jq');
+    expect(recovery).toContain(
+      '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]]',
+    );
+    expect(recovery).toContain("package.json >/dev/null");
+    expect(recovery).toContain(".release-please-manifest.json >/dev/null");
+    const build = recovery.slice(recovery.indexOf("  build:"), recovery.indexOf("  recover:"));
+    const checks = [
+      "npm ci --ignore-scripts",
+      "npm run lint",
+      "npm run typecheck",
+      "npm run build",
+      "npm run test",
+      "npm pack --ignore-scripts",
+    ];
+    for (const command of checks) {
+      expect(build).toContain(command);
+    }
+    for (let index = 1; index < checks.length; index += 1) {
+      expect(build.indexOf(checks[index - 1])).toBeLessThan(build.indexOf(checks[index]));
+    }
+    expect(build).toContain('sha256sum "$package"');
+    expect(build).toContain("name: recovery-package");
+    expect(build).toContain('echo "artifact_sha256=$digest" >> "$GITHUB_OUTPUT"');
+    const job = recovery.slice(recovery.indexOf("  recover:"));
+    expect(job).toContain("needs: build");
+    expect(job).toContain("if: needs.build.result == 'success'");
+    expect(job).toContain("expected_sha: ${{ inputs.expected_sha }}");
+    expect(job).toContain("expected_version: ${{ inputs.expected_version }}");
+    expect(job).toContain("artifact_name: recovery-package");
+    expect(job).toContain("asset_file: ${{ needs.build.outputs.asset_file }}");
+    expect(job).toContain("artifact_sha256: ${{ needs.build.outputs.artifact_sha256 }}");
+    const concurrency =
+      "concurrency:\n  group: herdr-release-${{ github.repository }}\n  cancel-in-progress: false";
+    expect(releaseWorkflow).toContain(concurrency);
+    expect(recovery).toContain(concurrency);
   });
 
   it("requires the packed artifact to match the accepted SHA-256", () => {

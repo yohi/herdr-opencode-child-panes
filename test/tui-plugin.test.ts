@@ -816,8 +816,11 @@ describe("Passive child Native TUI wiring", () => {
     await vi.waitFor(() =>
       expect(childHost.navigate).toHaveBeenCalledWith({ type: "session", sessionID: "child" }),
     );
-    expect(process.env.OPENCODE_PASSWORD).toBeUndefined();
-    expect(process.env.OPENCODE_SERVER_PASSWORD).toBeUndefined();
+    // Navigation precedes the final asynchronous identity checks and credential scrub.
+    await vi.waitFor(() => {
+      expect(process.env.OPENCODE_PASSWORD).toBeUndefined();
+      expect(process.env.OPENCODE_SERVER_PASSWORD).toBeUndefined();
+    });
     expect(process.env.HERDR_ENV).toBe("1");
     expect(process.env.HERDR_PANE_ID).toBe("child-pane");
 
