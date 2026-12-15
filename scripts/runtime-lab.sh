@@ -216,7 +216,7 @@ run_smoke() {
       smoke_prompt="ISSUE68_251_ROOT_CHILD_ACCEPTANCE: run the single designated isolated child workflow."
       ;;
     max2-lifecycle)
-      smoke_prompt="ISSUE68_251_ROOT_CHILD_ACCEPTANCE ISSUE68_251_MAX2_PARALLEL ISSUE68_251_MAX2_STAGGER ISSUE68_251_MAX2_REPLACE: run the isolated MAX=2 lifecycle workflow."
+      smoke_prompt="ISSUE68_251_ROOT_CHILD_ACCEPTANCE ISSUE68_251_MAX2_PARALLEL ISSUE68_251_MAX2_STAGGER: run the isolated MAX=2 lifecycle workflow."
       ;;
     *)
       echo "Unknown HERDR_RUNTIME_LAB_SCENARIO: ${HERDR_RUNTIME_LAB_SCENARIO}" >&2

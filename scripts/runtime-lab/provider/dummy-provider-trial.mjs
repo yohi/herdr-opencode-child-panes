@@ -13,10 +13,7 @@ const warmupMarker = "ISSUE68_251_WARMUP";
 const parallelMarker = "ISSUE68_251_MAX2_PARALLEL";
 // Optional, deterministic per-Child hold for the MAX=2 lifecycle scenario.
 const staggerMarker = "ISSUE68_251_MAX2_STAGGER";
-// After both parallel Children return, the Root starts exactly one replacement Child.
-const replaceMarker = "ISSUE68_251_MAX2_REPLACE";
 const staggeredHoldMs = [12_000, 45_000];
-const replacementHoldMs = 8_000;
 const maxHoldMs = 120_000;
 let childResponses = 0;
 const rootRequests = new Map();
@@ -122,7 +119,6 @@ const server = createServer(async (req, res) => {
     currentUserIndex,
     hasAllToolResults,
     matchedToolResultIds,
-    currentToolCallIds,
   } = classifyCurrentTurn(messages, { rootMarker, childMarker });
   const currentText = JSON.stringify(currentUser ?? {});
   const isWarmup = currentText.includes(warmupMarker);
@@ -235,63 +231,6 @@ const server = createServer(async (req, res) => {
       finishReason: "tool_calls",
       toolNames: pendingCalls.map((call) => call.function.name),
       toolCallCount: pendingCalls.length,
-    });
-    return;
-  }
-
-  const replacementDue =
-    isRoot &&
-    hasAllToolResults &&
-    currentText.includes(replaceMarker) &&
-    currentToolCallIds.length === 2 &&
-    toolContract(body).ok;
-  if (replacementDue) {
-    const contract = toolContract(body);
-    const call = {
-      id: `call_251_${requestId.slice(0, 12)}_3`,
-      type: "function",
-      function: {
-        name: "subagent",
-        arguments: JSON.stringify({
-          agent: contract.agent,
-          description: "Issue 68 isolated replacement child",
-          prompt: `${childMarker}: child 3; hold_ms=${replacementHoldMs}; remain active briefly, then return the exact text CHILD_WORK_COMPLETE without invoking any tools.`,
-        }),
-      },
-    };
-    if (body.stream === true) {
-      res.writeHead(200, {
-        "content-type": "text/event-stream; charset=utf-8",
-        "cache-control": "no-cache, no-transform",
-        connection: "keep-alive",
-      });
-      const created = Math.floor(Date.now() / 1000);
-      const model = body.model ?? "issue68-dummy";
-      const id = `chatcmpl-${requestId}`;
-      res.write(
-        `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: call.id, type: "function", function: call.function }] }, finish_reason: null }] })}\n\n`,
-      );
-      res.write(
-        `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n`,
-      );
-      res.end("data: [DONE]\n\n");
-    } else {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify(
-          responseBody(
-            body,
-            { role: "assistant", content: null, tool_calls: [call] },
-            "tool_calls",
-          ),
-        ),
-      );
-    }
-    log("response-completed", {
-      kind: "root-replacement",
-      finishReason: "tool_calls",
-      toolNames: ["subagent"],
-      toolCallCount: 1,
     });
     return;
   }
