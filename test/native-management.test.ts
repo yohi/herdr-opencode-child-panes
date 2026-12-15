@@ -916,6 +916,27 @@ describe("Native management opt-in and profile gating", () => {
       await settle(100);
     }
 
+    const labEnv = { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1", HERDR_RUNTIME_LAB_ID: "lab-1" };
+
+    it.each([
+      ["without any Lab setting", {}],
+      ["even with every valid Lab environment variable", labEnv],
+    ])("product entry keeps the child pane when idle %s", async (_name, extra) => {
+      const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
+      // No `labIdleCloseEntry`: this is exactly what the packaged `./tui` entry passes.
+      const { root } = await w.startRoot({}, { ...limited, ...extra });
+      await attachFirstChild(w);
+      expect(root.showToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "限定管理を開始しました。自動Idle Closeは無効です。",
+        }),
+      );
+      w.idle("child");
+      await settle(500);
+      expect(w.mutations("pane close")).toHaveLength(0);
+      expect(w.panes.has("child-pane-1")).toBe(true);
+    });
+
     it.each([
       ["without the isolated Lab opt-in", { HERDR_RUNTIME_LAB_ID: "lab-1" }],
       [
@@ -927,9 +948,9 @@ describe("Native management opt-in and profile gating", () => {
         "with a non-exact opt-in value",
         { HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "true", HERDR_RUNTIME_LAB_ID: "lab-1" },
       ],
-    ])("keeps the child pane when idle %s", async (_name, extra) => {
+    ])("Lab entry keeps the child pane when idle %s", async (_name, extra) => {
       const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
-      await w.startRoot({}, { ...limited, ...extra });
+      await w.startRoot({ labIdleCloseEntry: true }, { ...limited, ...extra });
       await attachFirstChild(w);
       w.idle("child");
       await settle(500);
@@ -937,12 +958,9 @@ describe("Native management opt-in and profile gating", () => {
       expect(w.panes.has("child-pane-1")).toBe(true);
     });
 
-    it("idle-closes only the child pane, recovers capacity once and attaches the next child", async () => {
+    it("Lab entry idle-closes only the child pane, recovers capacity once and attaches the next child", async () => {
       const w = await world({ version: "2.5.1", heartbeatMs: 2_000 });
-      const { root } = await w.startRoot(
-        {},
-        { ...limited, HERDR_CHILD_PANES_LAB_IDLE_CLOSE: "1", HERDR_RUNTIME_LAB_ID: "lab-1" },
-      );
+      const { root } = await w.startRoot({ labIdleCloseEntry: true }, { ...limited, ...labEnv });
       await attachFirstChild(w);
       expect(root.showToast).toHaveBeenCalledWith(
         expect.objectContaining({

@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 LAB_SOURCE="$REPO_ROOT/scripts/runtime-lab"
 BASE_IMAGE=${HERDR_RUNTIME_LAB_BASE_IMAGE:-herdr-opencode251-issue68:20261213-66e5760}
-BUILD_DIR=${HERDR_RUNTIME_BUILD_DIR:-/tmp/opencode/herdr-issue68-lifecycle/runtime-build-20261214}
+BUILD_DIR=${HERDR_RUNTIME_BUILD_DIR:-$REPO_ROOT/dist-lab}
 LAB_ROOT=${HERDR_RUNTIME_LAB_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/runtime-labs}
 EVIDENCE_ROOT=${HERDR_RUNTIME_EVIDENCE_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/evidence}
 
@@ -21,7 +21,7 @@ Runtime Lab operations (set HERDR_RUNTIME_LAB_ID to a unique slug):
   scripts/runtime-lab.sh stop
   scripts/runtime-lab.sh cleanup
 
-Build input defaults to /tmp/opencode/herdr-issue68-lifecycle/runtime-build-20261214.
+Build input defaults to dist-lab/ (run `npm run build:lab`; it is never part of the package).
 Evidence is copied out; no host directory is mounted into the Lab.
 EOF
 }
@@ -49,7 +49,7 @@ context_dir() {
 
 require_build() {
   local artifact
-  for artifact in tui.js passive-launcher.js; do
+  for artifact in lab-tui.js passive-launcher.js; do
     if [[ ! -f "$BUILD_DIR/$artifact" || -L "$BUILD_DIR/$artifact" ]]; then
       echo "missing isolated build artifact: $BUILD_DIR/$artifact" >&2
       return 1
@@ -104,7 +104,14 @@ build_lab() {
   mkdir "$context"
   mkdir -p "$context/plugin/dist" "$context/provider"
   cp "$LAB_SOURCE/Dockerfile" "$context/Dockerfile"
-  cp "$REPO_ROOT/package.json" "$context/plugin/package.json"
+  # The Lab loads its own TUI entry; the product manifest still maps ./tui to tui.js.
+  node -e '
+const fs = require("node:fs");
+const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+manifest.exports["./tui"].default = "./dist/lab-tui.js";
+delete manifest.exports["./tui"].types;
+fs.writeFileSync(process.argv[2], `${JSON.stringify(manifest, null, 2)}\n`);
+' "$REPO_ROOT/package.json" "$context/plugin/package.json"
   cp "$BUILD_DIR/"*.js "$context/plugin/dist/"
   cp "$LAB_SOURCE/container-entrypoint.sh" "$LAB_SOURCE/root-shell.sh" \
     "$LAB_SOURCE/event-observer.mjs" "$context/"

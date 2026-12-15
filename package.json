@@ -24,7 +24,8 @@
     "lint:fix": "biome check --write .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsup src/index.ts src/tui.ts src/passive-launcher.ts --format esm --dts --clean --out-dir dist"
+    "build": "tsup src/index.ts src/tui.ts src/passive-launcher.ts --format esm --dts --clean --out-dir dist",
+    "build:lab": "tsup src/lab-tui.ts src/passive-launcher.ts --format esm --clean --out-dir dist-lab"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

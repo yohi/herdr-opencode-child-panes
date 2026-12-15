@@ -25,7 +25,7 @@ If a required value is missing, the Root does not initialize. Passive Child setu
 | `HERDR_CHILD_PANES_DIRECTION` | `auto` | `auto`, `right`, `down` | Parsed for backward compatibility. The fixed child-pane layout always splits right for the first child and down within the right column for additional children, so this value does not affect layout. |
 | `HERDR_CHILD_PANES_AUTH_PROFILE` | _(unset)_ | A catalogued authentication profile id | Native TUI only. Selects a fixed catalog profile; it cannot approve a profile. For 2.5.1 limited use, set exactly `candidate-a-local-service-2.5.1`. |
 | `HERDR_CHILD_PANES_LIMITED_USE` | _(unset)_ | Exactly `1` | Selects only the fixed 2.5.1 limited-use path when `HERDR_CHILD_PANES=true` (or `1` / `yes`) is also explicitly set. It does not change catalog trust, authentication, ownership, or executable-attestation requirements. Ignored for other profiles. |
-| `HERDR_CHILD_PANES_LAB_IDLE_CLOSE` | _(unset)_ | Exactly `1` | Isolated Runtime Lab only. With limited use and a valid `HERDR_RUNTIME_LAB_ID`, re-enables automatic Idle Close; every close still passes the full guard. Ignored otherwise. Not for production. |
+| `HERDR_CHILD_PANES_LAB_IDLE_CLOSE` | _(unset)_ | Exactly `1` | Isolated Runtime Lab entry only (`npm run build:lab`, not packaged). With limited use and a valid `HERDR_RUNTIME_LAB_ID`, re-enables automatic Idle Close; every close still passes the full guard. The product `./tui` entry ignores it. Not for production. |
 | `HERDR_CHILD_PANES_DEBUG` | `false` | `true`, `false`, `0`, `1`, `yes`, `no` | Enables fixed-category runtime diagnostics only when the value is exactly `true`, `1`, or `yes` (case-insensitive, without surrounding whitespace). |
 
 ## Fallback behavior

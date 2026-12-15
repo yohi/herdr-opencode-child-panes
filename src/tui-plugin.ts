@@ -44,6 +44,12 @@ export interface TuiDependencies {
   readonly herdr?: TypedClient;
   readonly diagnostics?: RuntimeDiagnostics;
   readonly buildIdentity?: string;
+  /**
+   * Set only by the isolated Runtime Lab entry (`src/lab-tui.ts`, shipped outside the
+   * package). The product entry never sets it, so Lab environment variables alone can
+   * never enable automatic Idle Close.
+   */
+  readonly labIdleCloseEntry?: boolean;
   /** Root supervision interval: owner revalidation and (re)acquisition. */
   readonly pollMs?: number;
   /** Evidence/status pulse interval; the 5 s pulse TTL bounds staleness. */
@@ -85,7 +91,8 @@ function resolveManagement(
   if (!profile || activation.kind === "denied") return;
   const limitedUseOptIn = activation.kind === "limited";
   return createNativeManagement({
-    isolatedIdleClose: limitedUseOptIn && isolatedIdleCloseSelected(env),
+    isolatedIdleClose:
+      limitedUseOptIn && deps.labIdleCloseEntry === true && isolatedIdleCloseSelected(env),
     ctx,
     herdr,
     config,
@@ -100,9 +107,10 @@ function resolveManagement(
 }
 
 /**
- * Automatic Idle Close stays disabled in the limited-use policy. Only an isolated
- * Runtime Lab, identified by a valid lab id plus an exact opt-in value, may enable
- * it. This never relaxes a guard: every close still needs fresh child evidence.
+ * Automatic Idle Close stays disabled in the limited-use policy. Only the isolated
+ * Runtime Lab entry (`labIdleCloseEntry`) with a valid lab id plus an exact opt-in
+ * value may enable it. This never relaxes a guard: every close still needs fresh
+ * child evidence.
  */
 function isolatedIdleCloseSelected(env: NodeJS.ProcessEnv): boolean {
   return (

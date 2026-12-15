@@ -16,6 +16,15 @@
     "lineWidth": 100
   },
   "files": {
-    "ignore": ["node_modules", "dist", ".nexus", ".omo", ".justice", ".worktrees", ".git"]
+    "ignore": [
+      "node_modules",
+      "dist",
+      "dist-lab",
+      ".nexus",
+      ".omo",
+      ".justice",
+      ".worktrees",
+      ".git"
+    ]
   }
 }
