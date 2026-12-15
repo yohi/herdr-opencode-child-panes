@@ -81,7 +81,7 @@ rmdir -- "$LOCK"
 - `child.evidence` はRootによるChildの受理（`accepted`）、Freshness拒否（`stale`）、その他の検証拒否（`rejected`）を記録します。
 - `child.lifecycle` はアイドルTimerの開始／キャンセル、Idle Closeの要求／結果、`reopenable`／`closed`への状態遷移、確認済みCapacity解放、Close失敗後のCapacity保持を記録します。`count`はTimer開始時には設定Grace Period、Capacity Eventでは引き続き使用中の管理枠数を示します。
 
-これらのRecordで使うChild相関値は一時的な数値のみです。Session ID、Pane ID、StatusのPayloadは含まれません。Root PulseはChild Heartbeatとは別のEventです。この診断追加によってOpenCode 2.5.1限定利用で自動Idle Closeが有効になることはありません。
+これらのRecordで使うChild相関値は一時的な数値のみです。Session ID、Pane ID、StatusのPayloadは含まれません。Root PulseはChild Heartbeatとは別のEventです。承認済み製品Profileの自動Idle Closeは製品TUI Entryと通常Policyに従います。`HERDR_CHILD_PANES_LAB_IDLE_CLOSE`はLab Entry専用で、製品Entryを制御しません。
 
 ## アイドルタイムアウトの動作
 
@@ -92,13 +92,45 @@ rmdir -- "$LOCK"
 - 猶予期間満了後に Guard でクローズが確認できると `reopenable` となり、対応する V2 アクティビティで同一セッションを再表示できます。アタッチ・クローズの確認後は、B05 で証明できる右側縦スタックに限定して有界な均等化を試みます。未知・他 Owner の Pane や証明できない形状では Resize を省略します。
 - タイマーはメモリ上にあります。OpenCode が再起動すると、保留中のタイマーは失われます。すでにアタッチされているペインは、セッションが削除されるか再びアイドルになるまで開いたままです。
 
-## OpenCode 2.5.1限定利用
+## OpenCode 2.5.1候補Branchと限定受入
 
-限定利用ではChild生成、Attach、Status表示、Guarded Rollback、Session削除確認後のCleanupを利用できます。Heartbeat継続性と正常Idle Closeの理由・Registry遷移が不明なため、自動Idle Close Timerは開始しません。`HERDR_CHILD_PANES_IDLE_MS`はこの状態では適用されません。
+Issue #68の候補Branchでは固定`candidate-a-local-service-2.5.1`
+Profileを`VERIFIED`／`APPROVED`とし、`defaultEnabled: false`を維持します。
+これはBranch内だけの状態で、`master`や公開PackageのPolicyではありません。
+Human Ownerの最終採用判断は未完了です。明示Profile・機能選択と登録済み
+Local Serviceでの新しい認証が必要です。既存のOwnership、Authority、
+対象Identity、Replay、Executable Attestation、Guarded Rollback、Close検証は
+変更していません。
 
-管理中のChild Paneを手動で閉じないでください。外部CloseはすぐにRegistryへ反映されず、`attached`状態と容量予約が残る場合があります。無関係なPaneや代わりのPaneをプラグインがCloseする根拠にはなりません。状態が不明な場合は限定利用を無効にし、残存PaneとRootのRecovery状態を確認してから再起動してください。
+通常製品の`./tui` Entryでは、この承認済みProfileに対して
+`HERDR_CHILD_PANES_IDLE_MS`後に自動Idle Closeを実行します。別Entryの
+`src/lab-tui.ts`は`dist-lab/`へ別Buildされる未配布Lab用です。Packageの
+`./tui` Exportから選択されません。`HERDR_CHILD_PANES_LAB_IDLE_CLOSE`と
+`HERDR_RUNTIME_LAB_ID`はLab Entryに限定され、製品機能の有効化には使いません。
 
-TUIはProfile、環境不足、Version・認証、所有権、限定管理の状態を非機密Toastで表示します。Credential、Authorization Header、会話・Storage本文、生のSession IDは表示しません。Toastが表示されない理由にはPlugin未ロードも含まれます。
+候補Branchの隔離MAX=1評価は**PARTIAL**です。
+
+| 受入項目 | 結果 |
+| --- | --- |
+| 製品`./tui` Artifact／Build Identity | 通常の`./tui`を隔離Lab内で使用。Runtime診断のIdentityは`sha256:707c571b84cddd82cc9ec1a30775252f38e419f1c910804bbe5d054b85f5d863`。評価Worktreeの`dist/tui.js` SHA-256は`d57891afe172eb1dc223e11709e347023d0b36db3d737884ffb939805588c569`。 |
+| 有効化、登録Service認証、Ownership | 隔離試行でPASS。承認済みActivation、一致Version、Credential-present分類、Authenticated、Ownership-validを診断で確認。Credential値は読み取っていません。 |
+| Child A Attach、Heartbeat、完了、正常Idle Close、容量解放 | 保存診断でPASS。Attach／Completion Evidence、active Heartbeat 10件、相関した`idle-close-confirmed`、`capacity-released`、`idle-reopenable`を確認。 |
+| `agent_prompt_stalled`発生境界 | Rootの`herdr agent prompt ... --wait`操作が`agent_prompt_stalled`を返しました。再試行なし。このCLI結果とは別にChild AのLifecycle診断は記録されています。 |
+| Child Bの要求／Registration／Attach | UNKNOWN／未達。後続要求は`idle-before-registration`として記録され、Child BのRegistration・Attach成功記録はありません。 |
+| Rootと他Paneの保全 | UNKNOWN。初期Root PreflightにはPane存在の記録がありますが、前後の完全なRoot／Pane Snapshotは保存されていません。 |
+| MAX=2と実ホスト正式受入 | NOT_RUN。 |
+
+Runtime Identityはロード済みJavaScript Artifact Treeから計算され、この評価Artifactに証拠を結び付けます。`master`や公開Buildとの同一性を示すものではありません。診断ArchiveにRoot／Pane Snapshotはありません。Recordがないことを成功の証拠にしないでください。この記録から追加Runtime試行は行いません。
+
+Linux `/proc/<pid>/environ`を通じて同一OSユーザーがChildの起動時Environmentを見られるCredential残余リスクは残ります。候補承認はこのリスクを受け入れたり減らしたりしません。
+
+機能を無効化するには`HERDR_CHILD_PANES=false`を設定し、
+`HERDR_CHILD_PANES_AUTH_PROFILE`を未設定にしてRoot TUIを再起動します。
+Rollbackでは既存Child Paneを閉じません。所有権を確認できないPaneを閉じたり、
+未解決Recovery Markerを削除したりしないでください。自動Idle Closeは完全な
+Guard検証を通り、Close確認後にのみ容量を解放します。
+
+TUIはProfile、環境不足、Version・認証、所有権、管理開始の状態を非機密Toastで表示します。Credential、Authorization Header、会話・Storage本文、生のSession IDは表示しません。Toastが表示されない理由にはPlugin未ロードも含まれます。
 
 ## 容量制限
 

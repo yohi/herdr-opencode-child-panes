@@ -83,7 +83,7 @@ The allowlisted lifecycle events make Root and Child activity distinguishable:
 - `child.evidence` records Root acceptance (`accepted`), freshness rejection (`stale`), or another validation rejection (`rejected`) for the correlated Child.
 - `child.lifecycle` records idle timer start/cancellation, idle-close request/result, the resulting `reopenable` or `closed` state, and confirmed capacity release or retained capacity after close failure. `count` is the configured grace period for timer start and the number of managed capacity slots still used for capacity events.
 
-These records use only opaque numeric Child correlations; they do not include session IDs, pane IDs, or status payloads. Root pulses are not Child heartbeats. These diagnostics do not enable automatic idle close in the OpenCode 2.5.1 limited-use profile.
+These records use only opaque numeric Child correlations; they do not include session IDs, pane IDs, or status payloads. Root pulses are not Child heartbeats. Automatic Idle Close for an approved product profile is controlled by the product TUI entry and its normal policy; `HERDR_CHILD_PANES_LAB_IDLE_CLOSE` is Lab-entry-only and does not control the product entry.
 
 ## Idle timeout behavior
 
@@ -95,15 +95,54 @@ A child pane is closed after it has been idle for `HERDR_CHILD_PANES_IDLE_MS` mi
 - When the grace period expires, a successful guarded close makes the session `reopenable`. The OpenCode child session is not deleted or interrupted. After confirmed attach or close, bounded rebalancing is attempted only for a proven managed right-column layout (B05); unknown or foreign panes and unproven geometry skip resize.
 - The timer lives in memory. If OpenCode restarts, pending timers are lost. Already-attached panes remain open until the session is deleted or becomes idle again.
 
-## OpenCode 2.5.1 limited use
+## OpenCode 2.5.1 candidate branch and bounded acceptance
 
-The fixed 2.5.1 limited-use profile keeps Child creation, attach, status, guarded rollback, and confirmed-deletion cleanup. It does not arm automatic idle-close timers because independent Heartbeat continuity and normal idle-close reason/registry transition remain unknown. `HERDR_CHILD_PANES_IDLE_MS` therefore has no effect in this mode.
+The Issue #68 candidate branch marks the fixed `candidate-a-local-service-2.5.1`
+profile `VERIFIED` / `APPROVED`, with `defaultEnabled: false`. This state is
+branch-local: it is not the `master` or published-package policy, and the Human
+Owner's final adoption decision is pending. Explicit profile and feature
+selection plus fresh authentication to the registered local service are
+required. Existing ownership, authority, target-identity, replay, executable
+attestation, guarded rollback, and close checks are unchanged.
 
-Only the isolated Runtime Lab entry may re-enable it. That entry (`src/lab-tui.ts`) is built separately by `npm run build:lab` into `dist-lab/`, is not part of the package `files` or `exports`, and still requires `HERDR_CHILD_PANES_LAB_IDLE_CLOSE=1` together with a valid `HERDR_RUNTIME_LAB_ID` (`scripts/runtime-lab.sh` passes both). The product `./tui` entry ignores both variables, so setting them in a normal environment has no effect. This opt-in relaxes no guard: each close still requires owner generation, fresh Child evidence, pane identity, and verified pane absence, and capacity is released only after a confirmed close. It is not a production activation and does not change the Catalog, Profile, or `defaultEnabled`. `HERDR_RUNTIME_LAB_SCENARIO=max2-lifecycle scripts/runtime-lab.sh smoke` starts two parallel Dummy Children with staggered holds (OpenCode's `subagent` Tool returns immediately, so the Root stays free for a later prompt); the default `single` starts one.
+The ordinary product `./tui` entry performs automatic Idle Close for this
+approved profile after `HERDR_CHILD_PANES_IDLE_MS`. The separate `src/lab-tui.ts`
+entry remains a non-packaged Lab entry built into `dist-lab/`; it is not the
+product entry and cannot be selected through the package's `./tui` export.
+`HERDR_CHILD_PANES_LAB_IDLE_CLOSE` and `HERDR_RUNTIME_LAB_ID` remain scoped to
+that Lab entry and are not a product activation mechanism.
 
-Avoid manually closing an attached Child pane while its Root manager is active. External closes are not immediately reconciled; the registry may retain the `attached` state and capacity reservation. This does not authorize the plugin to close a replacement or unrelated pane. If state becomes uncertain, disable limited use and restart only after checking the surviving panes and Root recovery state.
+The single isolated MAX=1 evaluation for this candidate is **PARTIAL**:
 
-The TUI emits fixed, non-secret activation toasts for profile, environment, version/authentication, ownership, and limited-management states. It does not show credential values, authorization headers, conversation/storage contents, or raw session IDs. Absence of a toast cannot distinguish an unloaded plugin from a host that suppresses toast display.
+| Acceptance item | Result |
+| --- | --- |
+| Product `./tui` artifact / loaded identity | The Lab build context used the ordinary `./tui` entry; runtime diagnostics recorded `sha256:707c571b84cddd82cc9ec1a30775252f38e419f1c910804bbe5d054b85f5d863`. The worktree's `dist/tui.js` SHA-256 was `d57891afe172eb1dc223e11709e347023d0b36db3d737884ffb939805588c569`. |
+| Activation, registered-service authentication, and ownership | PASS in the isolated trial; diagnostics recorded the approved activation, matching versions, credential-present category, authenticated result, and valid ownership. No credential value was read. |
+| Child A attach, heartbeat, completion, normal Idle Close, and capacity release | PASS in the preserved instance diagnostics: attach/completion evidence, 10 active heartbeat records, correlated `idle-close-confirmed`, `capacity-released`, and `idle-reopenable`. |
+| `agent_prompt_stalled` boundary | The Root `herdr agent prompt ... --wait` operation returned `agent_prompt_stalled`; no retry was made. Child A lifecycle evidence exists despite that CLI result. |
+| Child B request / registration / attach | UNKNOWN / not passed. Later attempts were recorded as `idle-before-registration`; there is no Child B registration or attach-success record. |
+| Root and unrelated-Pane preservation | UNKNOWN. The initial Root preflight reported a pane present, but no complete before/after Root/Pane snapshot was preserved. |
+| MAX=2 and real-host formal acceptance | NOT_RUN. |
+
+The runtime identity is computed from the loaded JavaScript artifact tree; it
+ties the observations to this evaluation artifact, not to any `master` or
+published build. The diagnostic archive is preserved locally and contains no
+Root/Pane snapshot. Missing events are not proof of success. No additional
+Runtime trial is authorized by this record.
+
+Same-OS-user visibility of the Child's exec-time environment through Linux
+`/proc/<pid>/environ` remains a credential risk. Candidate approval does not
+accept or reduce this risk.
+
+To disable the feature, set `HERDR_CHILD_PANES=false`, unset
+`HERDR_CHILD_PANES_AUTH_PROFILE`, and restart the Root TUI. Rollback does not
+close existing Child panes; do not close an unverified pane or clear an
+unresolved Recovery Marker. Automatic Idle Close remains subject to the full
+guard and only releases capacity after confirmed close.
+
+Avoid manually closing an attached Child pane while its Root manager is active. External closes are not immediately reconciled; the registry may retain the `attached` state and capacity reservation. This does not authorize the plugin to close a replacement or unrelated pane. If state becomes uncertain, disable the feature and restart only after checking the surviving panes and Root recovery state.
+
+The TUI emits fixed, non-secret activation toasts for profile, environment, version/authentication, ownership, and management start. It does not show credential values, authorization headers, conversation/storage contents, or raw session IDs. Absence of a toast cannot distinguish an unloaded plugin from a host that suppresses toast display.
 
 ## Reopen after idle close
 
@@ -155,7 +194,7 @@ The maximum number of concurrently managed child panes is controlled by `HERDR_C
 | Pane opens but stays blank | `opencode` is on the `PATH` in the new pane; the OpenCode server is reachable. |
 | Too many panes | `HERDR_CHILD_PANES_MAX` value and active registered sessions with pane IDs. |
 | Idle panes stay open | `HERDR_CHILD_PANES_IDLE_MS`; whether active status keeps resetting the timer. |
-| 2.5.1 idle pane stays open | Expected in limited use: automatic idle close is disabled. |
+| 2.5.1 idle pane stays open | In the candidate branch, confirm the exact profile, feature switch, matching authenticated service, and product `./tui` entry. Idle Close uses `HERDR_CHILD_PANES_IDLE_MS`; the Lab-only environment variables do not enable product management. |
 | A closed idle pane does not reopen | Supported V2 activity arrived; capacity was available; session was not deleted; ownership and attach evidence remained valid. |
 | Attach logs show no server details | Expected: credentials and query strings are intentionally removed. |
 | Panes closed externally confuse the plugin | Restart OpenCode to rebuild layout state for new children. |

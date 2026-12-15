@@ -6,6 +6,8 @@
 > この文書は [English version](../docs/getting-started.md) の日本語訳です。
 > 内容に相違がある場合は、英語版を権威あるものとします。
 
+> **現行のV2候補について:** Issue #68の候補BranchではOpenCode `2.5.1`／Herdr `0.9.4`／Protocol `22`のPolicyを`VERIFIED`／`APPROVED`とし、`defaultEnabled: false`を維持しています。最終判断はHuman Owner待ちです。Runtime受入はPARTIALで、Child Aの正常Idle Closeと容量解放はPASS、Child BのAttachとRoot／他Pane保全はUNKNOWNです。候補Branchは`master`やリリース済みPackageと異なり、本番配備しないでください。詳細は[英語版の現行条件](../docs/getting-started.md)を参照してください。
+
 このガイドでは、`herdr-opencode-child-panes` のインストールと動作確認までの手順を説明します。
 
 ## 前提条件
