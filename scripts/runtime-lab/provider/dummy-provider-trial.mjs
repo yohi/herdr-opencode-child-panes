@@ -11,6 +11,10 @@ const rootMarker = "ISSUE68_251_ROOT_CHILD_ACCEPTANCE";
 const childMarker = "ISSUE68_251_CHILD_WORK";
 const warmupMarker = "ISSUE68_251_WARMUP";
 const parallelMarker = "ISSUE68_251_MAX2_PARALLEL";
+// Optional, deterministic per-Child hold for the MAX=2 lifecycle scenario.
+const staggerMarker = "ISSUE68_251_MAX2_STAGGER";
+const staggeredHoldMs = [12_000, 45_000];
+const maxHoldMs = 120_000;
 let childResponses = 0;
 const rootRequests = new Map();
 
@@ -183,7 +187,11 @@ const server = createServer(async (req, res) => {
             allowedChildCount === 2
               ? `Issue 68 isolated parallel child ${index + 1} of 2`
               : "Issue 68 isolated child acceptance",
-          prompt: `${childMarker}: child ${index + 1}; remain active briefly, then return the exact text CHILD_WORK_COMPLETE without invoking any tools.`,
+          prompt: `${childMarker}: child ${index + 1};${
+            parallelScenario && currentText.includes(staggerMarker)
+              ? ` hold_ms=${staggeredHoldMs[index]};`
+              : ""
+          } remain active briefly, then return the exact text CHILD_WORK_COMPLETE without invoking any tools.`,
         });
         return {
           id: `call_251_${requestId.slice(0, 12)}_${index + 1}`,
@@ -230,7 +238,11 @@ const server = createServer(async (req, res) => {
   if (isChild) {
     childResponses += 1;
     const started = Date.now();
-    const total = Math.max(0, holdMs);
+    const requestedHold = /hold_ms=(\d{1,6})/.exec(currentText)?.[1];
+    const total = Math.min(
+      maxHoldMs,
+      Math.max(0, requestedHold === undefined ? holdMs : Number(requestedHold)),
+    );
     if (body.stream === true) {
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",

@@ -304,6 +304,25 @@ describe("Dummy Provider HTTP response contract", () => {
     expect(toolCalls(result)).toHaveLength(2);
   });
 
+  it("staggers the two parallel Child holds only when the explicit marker is present", async () => {
+    const staggered = toolCalls(
+      await completion(
+        rootMessages(`${rootMarker} ISSUE68_251_MAX2_PARALLEL ISSUE68_251_MAX2_STAGGER`),
+        { rootId: "stagger" },
+      ),
+    ).map((call) => JSON.parse(call.function.arguments).prompt as string);
+    expect(staggered).toHaveLength(2);
+    expect(staggered[0]).toContain("hold_ms=12000");
+    expect(staggered[1]).toContain("hold_ms=45000");
+
+    const plain = toolCalls(
+      await completion(rootMessages(`${rootMarker} ISSUE68_251_MAX2_PARALLEL`), {
+        rootId: "no-stagger",
+      }),
+    ).map((call) => JSON.parse(call.function.arguments).prompt as string);
+    for (const prompt of plain) expect(prompt).not.toContain("hold_ms=");
+  });
+
   it("caps unspecified or oversized scenarios at one Child Tool Call", async () => {
     const max1 = toolCalls(
       await completion(rootMessages(), {

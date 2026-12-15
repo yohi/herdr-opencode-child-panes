@@ -78,13 +78,19 @@ export interface NativeManagementOptions {
   readonly profile: string;
   /** Set only for the catalogued 2.5.1 limited-use activation path. */
   readonly limitedUseOptIn?: boolean;
+  /**
+   * Re-enables automatic Idle Close inside the limited-use policy. Only an
+   * isolated Runtime Lab may set it; every close still passes the full guard.
+   */
+  readonly isolatedIdleClose?: boolean;
   /** Emits fixed, non-secret activation categories to the host UI. */
   readonly diagnose?: (
     status:
       | "version-mismatch"
       | "authentication-not-established"
       | "management-started"
-      | "limited-management-started",
+      | "limited-management-started"
+      | "isolated-idle-close-started",
   ) => void;
   readonly diagnostics?: RuntimeDiagnostics;
   /** Non-secret observations the Root can obtain itself; absent means unknown (denied). */
@@ -556,6 +562,7 @@ export function createNativeManagement(
     let successfulActivationDiagnosis:
       | "management-started"
       | "limited-management-started"
+      | "isolated-idle-close-started"
       | undefined;
     if (options.diagnose) {
       try {
@@ -587,7 +594,9 @@ export function createNativeManagement(
           options.diagnostics?.record("authentication.result", "version-match");
           options.diagnostics?.record("authentication.result", "authenticated");
           successfulActivationDiagnosis = options.limitedUseOptIn
-            ? "limited-management-started"
+            ? options.isolatedIdleClose === true
+              ? "isolated-idle-close-started"
+              : "limited-management-started"
             : "management-started";
         } else {
           if (decision.reason === "version-mismatch")
@@ -643,7 +652,7 @@ export function createNativeManagement(
       rollbackPane: adapters.rollbackPane,
       closeDeletedPane: adapters.closeDeletedPane,
       rebalance: adapters.rebalance,
-      automaticIdleClose: options.limitedUseOptIn !== true,
+      automaticIdleClose: options.limitedUseOptIn !== true || options.isolatedIdleClose === true,
       diagnostics: options.diagnostics,
     });
 
