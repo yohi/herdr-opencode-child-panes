@@ -117,9 +117,7 @@ describe("runtime lab operations", () => {
       readFile("scripts/runtime-lab/event-observer.mjs", "utf8"),
     );
 
-    expect(observer).toContain(
-      '"/opt/herdr-issue68-runtime-lab/node_modules/@opencode/client/dist/promise/service.js"',
-    );
+    expect(observer).toContain('from "@opencode/client/service"');
   });
 
   it("keeps the Dummy Provider child run below the attach-completion deadline", async () => {

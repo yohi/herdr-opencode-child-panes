@@ -718,7 +718,10 @@ describe("Passive child Native TUI wiring", () => {
     const statusEntry = [...h.stores.entries()].find(([key]) => key.endsWith("-status"));
     if (!statusEntry) throw new Error("Child status storage was not created");
     const statusState = statusEntry[1] as { value: Record<string, unknown> };
-    statusState.value = { ...statusState.value, expiresAt: Date.now() - 1 };
+    const expiredStatus = { ...statusState.value, expiresAt: Date.now() - 1 };
+    await cleanup?.();
+    statusState.value = expiredStatus;
+    h.stores.set(statusEntry[0], statusState);
     expect(await runtime.childEvidence(target.pane.paneId)).toBeUndefined();
 
     await diagnostics.flush();

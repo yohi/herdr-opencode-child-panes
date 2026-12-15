@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { appendFile } from "node:fs/promises";
-import { Service } from "/opt/herdr-issue68-runtime-lab/node_modules/@opencode/client/dist/promise/service.js";
+import { Service } from "@opencode/client/service";
 
 const path = process.env.EVENT_OBSERVER_PATH ?? "/evidence/opencode-events-runtime.jsonl";
 const runId = process.env.ISSUE68_RUN_ID ?? "issue68-op251-h094-lifecycle-20261214";

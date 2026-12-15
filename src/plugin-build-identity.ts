@@ -33,7 +33,7 @@ export function loadedPluginBuildIdentity(moduleUrl: string): string | undefined
     visit(root);
     if (!files.includes(entry)) return;
     const hash = createHash("sha256");
-    for (const path of files.sort()) {
+    for (const path of files.sort((left, right) => left.localeCompare(right, "en"))) {
       hash.update(relative(root, path).split(sep).join("/"));
       hash.update("\0");
       hash.update(readFileSync(path));
