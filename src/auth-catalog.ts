@@ -1,3 +1,5 @@
+import type { AuthObservation } from "./auth-profile.js";
+
 export type VerificationStatus = "VERIFIED" | "UNVERIFIED" | "REJECTED";
 export type AdoptionStatus = "APPROVED" | "NOT_APPROVED";
 
@@ -49,6 +51,49 @@ export function resolveAuthActivation(
       : { kind: "denied", reason: "limited-use-not-selected" };
   }
   return { kind: "denied", reason: "unapproved-profile" };
+}
+
+/** Selects a unique approved policy only from a complete, matching observation. */
+export function resolveAuthProfile(observation: AuthObservation): string | undefined {
+  const server = observation.server;
+  if (
+    !Number.isSafeInteger(server.pid) ||
+    server.pid <= 0 ||
+    (observation.credential !== "present" && observation.credential !== "missing") ||
+    (observation.authentication !== "authenticated" &&
+      observation.authentication !== "unauthenticated")
+  )
+    return;
+
+  try {
+    const url = new URL(server.canonicalUrl);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.href !== server.canonicalUrl
+    )
+      return;
+  } catch {
+    return;
+  }
+
+  const matches = Object.entries(policies).filter(([, policy]) => {
+    if (policy.verification !== "VERIFIED" || policy.adoption !== "APPROVED") return false;
+    if (
+      server.version !== policy.opencodeVersion ||
+      observation.herdrVersion !== policy.herdrVersion ||
+      observation.protocolVersion !== policy.protocolVersion
+    )
+      return false;
+    return policy.credentialRequired
+      ? observation.credential === "present" && observation.authentication === "authenticated"
+      : observation.credential === "missing" && observation.authentication === "unauthenticated";
+  });
+
+  return matches.length === 1 ? matches[0]?.[0] : undefined;
 }
 
 function unapprovedCandidatePolicy(

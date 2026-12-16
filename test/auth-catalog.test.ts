@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { lookupAuthPolicy, resolveAuthActivation } from "../src/auth-catalog.js";
+import {
+  lookupAuthPolicy,
+  resolveAuthActivation,
+  resolveAuthProfile,
+} from "../src/auth-catalog.js";
 import { checkAuthProfile } from "../src/auth-profile.js";
+import type { AuthObservation } from "../src/auth-profile.js";
 
 describe("Candidate A authentication policy", () => {
   it("records the observed full Child-flow verification after disposition", () => {
@@ -122,6 +127,40 @@ describe("Candidate A authentication policy", () => {
     });
     expect(resolveAuthActivation("candidate-a-local-service", true, false)).toEqual({
       kind: "approved",
+    });
+  });
+
+  describe("automatic profile selection", () => {
+    const observation = (version: string): AuthObservation => ({
+      server: { pid: 42, version, canonicalUrl: "http://127.0.0.1:3000/" },
+      herdrVersion: "0.9.4",
+      protocolVersion: 22,
+      credential: "present",
+      authentication: "authenticated",
+    });
+
+    it.each([
+      ["2.3.2", "candidate-a-local-service"],
+      ["2.5.1", "candidate-a-local-service-2.5.1"],
+    ])("selects the uniquely approved profile for OpenCode %s", (version, profile) => {
+      expect(resolveAuthProfile(observation(version))).toBe(profile);
+    });
+
+    it.each([
+      [
+        "unknown OpenCode version",
+        { server: { pid: 42, version: "9.9.9", canonicalUrl: "http://127.0.0.1:3000/" } },
+      ],
+      ["wrong Herdr version", { ...observation("2.5.1"), herdrVersion: "9.9.9" }],
+      ["wrong protocol version", { ...observation("2.5.1"), protocolVersion: 99 }],
+      ["missing credential", { ...observation("2.5.1"), credential: "missing" }],
+      ["unauthenticated service", { ...observation("2.5.1"), authentication: "unauthenticated" }],
+    ])("does not select a profile for %s", (_reason, partial) => {
+      const invalid = {
+        ...observation("2.5.1"),
+        ...partial,
+      } as AuthObservation;
+      expect(resolveAuthProfile(invalid)).toBeUndefined();
     });
   });
 });

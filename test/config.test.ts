@@ -25,6 +25,54 @@ describe("parseConfig", () => {
     });
   });
 
+  it("lets explicit disablement dominate enabled configuration conflicts", () => {
+    expect(
+      parseConfig(
+        { HERDR_CHILD_PANES: "false", HERDR_CHILD_PANES_MAX: "4" },
+        { enabled: true, maxPanes: 1 },
+      ),
+    ).toEqual({
+      ...DEFAULT_CONFIG,
+      enabled: false,
+      maxPanes: 1,
+    });
+  });
+
+  it.each([
+    ["true", true, true],
+    ["true", false, false],
+    ["true", undefined, true],
+    ["false", true, false],
+    ["false", false, false],
+    ["false", undefined, false],
+    [undefined, true, true],
+    [undefined, false, false],
+    [undefined, undefined, true],
+  ] as const)(
+    "resolves enabled for env=%s and option=%s as %s",
+    (envValue, optionValue, enabled) => {
+      expect(
+        parseConfig(
+          envValue === undefined ? {} : { HERDR_CHILD_PANES: envValue },
+          optionValue === undefined ? {} : { enabled: optionValue },
+        ).enabled,
+      ).toBe(enabled);
+    },
+  );
+
+  it("falls back to environment values for invalid Native TUI child-pane options", () => {
+    expect(
+      parseConfig(
+        { HERDR_CHILD_PANES: "false", HERDR_CHILD_PANES_MAX: "2" },
+        { enabled: "true", maxPanes: 0 },
+      ),
+    ).toEqual({
+      ...DEFAULT_CONFIG,
+      enabled: false,
+      maxPanes: 2,
+    });
+  });
+
   it("falls back to defaults for invalid numeric values", () => {
     const env = {
       HERDR_CHILD_PANES_IDLE_MS: "not-a-number",

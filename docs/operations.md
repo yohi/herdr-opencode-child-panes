@@ -139,11 +139,13 @@ Same-OS-user visibility of the Child's exec-time environment through Linux
 `/proc/<pid>/environ` remains a credential risk. Candidate approval does not
 accept or reduce this risk.
 
-To disable the feature, set `HERDR_CHILD_PANES=false`, unset
-`HERDR_CHILD_PANES_AUTH_PROFILE`, and restart the Root TUI. Rollback does not
-close existing Child panes; do not close an unverified pane or clear an
-unresolved Recovery Marker. Automatic Idle Close remains subject to the full
-guard and only releases capacity after confirmed close.
+To disable the feature, set `HERDR_CHILD_PANES=false` or Boolean
+`options.childPanes.enabled: false`, unset `HERDR_CHILD_PANES_AUTH_PROFILE`,
+and restart the Root TUI. Either explicit disable wins over an enable in the
+other source. Leaving the profile unset alone does not stop an opted-in Root.
+Rollback does not close existing Child panes; do not close an unverified pane
+or clear an unresolved Recovery Marker. Automatic Idle Close remains subject to
+the full guard and only releases capacity after confirmed close.
 
 Avoid manually closing an attached Child pane while its Root manager is active. External closes are not immediately reconciled; the registry may retain the `attached` state and capacity reservation. This does not authorize the plugin to close a replacement or unrelated pane. If state becomes uncertain, disable the feature and restart only after checking the surviving panes and Root recovery state.
 
@@ -194,12 +196,12 @@ The maximum number of concurrently managed child panes is controlled by `HERDR_C
 
 | Symptom | Check |
 | --- | --- |
-| No panes appear | `HERDR_ENV` and `HERDR_PANE_ID` are present; `HERDR_CHILD_PANES` is not disabled. |
-| 2.5.1 remains inactive | Use the exact `candidate-a-local-service-2.5.1` Profile and explicitly enable `HERDR_CHILD_PANES` with `1`, `true`, or `yes` (without surrounding whitespace); inspect the startup toast. |
+| No panes appear | `HERDR_ENV` and `HERDR_PANE_ID` are present; the Native `./tui` plugin is loaded; automatic profile selection has explicit opt-in through strict `HERDR_CHILD_PANES=true`-like input or Boolean `options.childPanes.enabled: true`; neither setting explicitly disables activation; trusted observations uniquely match an approved profile. |
+| 2.5.1 remains inactive | Explicitly opt in with `HERDR_CHILD_PANES` set to `1`, `true`, or `yes` (without surrounding whitespace), or Boolean `options.childPanes.enabled: true`; confirm neither source explicitly disables activation. The profile variable may be omitted when fresh observations uniquely match the approved 2.5.1 policy. Inspect the startup toast and confirm the updated plugin artifact is loaded. |
 | Pane opens but stays blank | `opencode` is on the `PATH` in the new pane; the OpenCode server is reachable. |
 | Too many panes | `HERDR_CHILD_PANES_MAX` value and active registered sessions with pane IDs. |
 | Idle panes stay open | `HERDR_CHILD_PANES_IDLE_MS`; whether active status keeps resetting the timer. |
-| 2.5.1 idle pane stays open | In the candidate branch, confirm the exact profile, feature switch, matching authenticated service, and product `./tui` entry. Idle Close uses `HERDR_CHILD_PANES_IDLE_MS`; the Lab-only environment variables do not enable product management. |
+| 2.5.1 idle pane stays open | In the candidate branch, confirm explicit opt-in through strict `HERDR_CHILD_PANES=true`-like input or Boolean `options.childPanes.enabled: true`, confirm neither source explicitly disables activation, and verify the matching authenticated service, unique approved profile selection, and product `./tui` entry. Idle Close uses `HERDR_CHILD_PANES_IDLE_MS`; the Lab-only environment variables do not enable product management. |
 | A closed idle pane does not reopen | Supported V2 activity arrived; capacity was available; session was not deleted; ownership and attach evidence remained valid. |
 | Attach logs show no server details | Expected: credentials and query strings are intentionally removed. |
 | Panes closed externally confuse the plugin | Restart OpenCode to rebuild layout state for new children. |

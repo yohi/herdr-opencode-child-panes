@@ -5,7 +5,7 @@
 [English](README.md)
 
 > [!IMPORTANT]
-> **ペイン管理はNative TUIプラグインを使いますが、一般的な本番利用は未承認です。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインAttachは行わず、移行警告のみを出力します。候補Branchでは`HERDR_CHILD_PANES=true`と`HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1`の明示指定、および一致する登録済みローカルServiceでの新しい認証確認が必要です。通常製品の`./tui` Entryでは設定猶予時間後に自動Idle Closeを行います。隔離Lab Entryは別の未配布Entryです。Runtime受入はPARTIALで最終判断はHuman Owner待ちです。同一OSユーザーからCredentialが見える残余リスクも残ります。候補を本番配備しないでください。[設定](docs/configuration.ja.md)、[運用](docs/operations.ja.md)、[移行ガイド](docs/migration-v2.md)を参照してください。以下の歴史的な節は現在のセットアップ手順ではありません。
+> **ペイン管理はNative TUIプラグインを使いますが、一般的な本番利用は未承認です。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインAttachは行わず、移行警告のみを出力します。自動Profile選択には`HERDR_CHILD_PANES=true`または`options.childPanes.enabled: true`による明示Opt-inと、一致する登録済みローカルServiceでの新しい認証確認が必要です。明示的な無効化(`HERDR_CHILD_PANES=false`または`options.childPanes.enabled: false`)はOpt-inより優先されます。Opt-in済みの場合、`HERDR_CHILD_PANES_AUTH_PROFILE`を未設定にしても停止しません。OpenCode 2.3.2の既存明示Profile経路を含め、明示Profileも引き続き使えますが、不正な明示値から自動選択へはフォールバックしません。Profile選択はRuntime認証やHerdr操作の許可とは別です。2.5.1の固定Catalog entryはこの候補Branchのみで承認されています。通常製品の`./tui` Entryでは設定猶予時間後に自動Idle Closeを行います。隔離Lab Entryは別の未配布Entryです。Runtime受入はPARTIALで最終判断はHuman Owner待ちです。同一OSユーザーからCredentialが見える残余リスクも残ります。この動作には更新済みプラグインが必要です。候補を本番配備しないでください。[設定](docs/configuration.ja.md)、[運用](docs/operations.ja.md)、[移行ガイド](docs/migration-v2.md)を参照してください。以下の歴史的な節は現在のセットアップ手順ではありません。
 
 > [!NOTE]
 > この文書は [English version](README.md) の日本語訳です。
