@@ -5,7 +5,7 @@
 [English](README.md)
 
 > [!IMPORTANT]
-> **ペイン管理はNative TUIプラグインを使いますが、一般的な本番利用は未承認です。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインAttachは行わず、移行警告のみを出力します。候補Branchでは`HERDR_CHILD_PANES=true`と`HERDR_CHILD_PANES_AUTH_PROFILE=candidate-a-local-service-2.5.1`の明示指定、および一致する登録済みローカルServiceでの新しい認証確認が必要です。通常製品の`./tui` Entryでは設定猶予時間後に自動Idle Closeを行います。隔離Lab Entryは別の未配布Entryです。Runtime受入はPARTIALで最終判断はHuman Owner待ちです。同一OSユーザーからCredentialが見える残余リスクも残ります。候補を本番配備しないでください。[設定](docs/configuration.ja.md)、[運用](docs/operations.ja.md)、[移行ガイド](docs/migration-v2.md)を参照してください。以下の歴史的な節は現在のセットアップ手順ではありません。
+> **ペイン管理はNative TUIプラグインを使いますが、一般的な本番利用は未承認です。** サーバープラグインのエントリ(`.`、`setupV2`)は**退役**しており、イベント購読・Herdr操作・ペインAttachは行わず、移行警告のみを出力します。候補Branchでは`HERDR_CHILD_PANES=true`の明示指定と、一致する登録済みローカルServiceでの新しい認証確認が必要です。`HERDR_CHILD_PANES_AUTH_PROFILE`が未設定の場合、観測結果に一意に一致する承認済みProfileを選びます。Profileの明示指定も引き続き使えます。通常製品の`./tui` Entryでは設定猶予時間後に自動Idle Closeを行います。隔離Lab Entryは別の未配布Entryです。Runtime受入はPARTIALで最終判断はHuman Owner待ちです。同一OSユーザーからCredentialが見える残余リスクも残ります。この動作には更新済みプラグインが必要です。候補を本番配備しないでください。[設定](docs/configuration.ja.md)、[運用](docs/operations.ja.md)、[移行ガイド](docs/migration-v2.md)を参照してください。以下の歴史的な節は現在のセットアップ手順ではありません。
 
 > [!NOTE]
 > この文書は [English version](README.md) の日本語訳です。

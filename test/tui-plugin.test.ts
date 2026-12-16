@@ -119,7 +119,7 @@ async function host() {
       throw new Error("unexpected operation");
     },
   });
-  function context(initial: Route) {
+  function context(initial: Route, options: Plugin.Context["options"] = {}) {
     let route: Route = initial;
     const credentialEnvironmentReads: Array<{
       readonly operation: "server.info" | "session.get";
@@ -136,8 +136,9 @@ async function host() {
     const navigate = vi.fn((destination: { type: "session"; sessionID: string }) => {
       route = destination;
     });
+    const dataListen = vi.fn((_listener: (event: unknown) => void) => () => {});
     const ctx = {
-      options: {},
+      options,
       location: { directory: "/work" },
       client: {
         server: {
@@ -160,12 +161,14 @@ async function host() {
           },
         },
       },
+      data: { listen: dataListen },
       storage,
       ui: { router: { current: () => route, navigate } },
     } as unknown as Plugin.Context;
     return {
       ctx,
       navigate,
+      dataListen,
       credentialEnvironmentReads,
       setRoute(next: Route) {
         route = next;
@@ -302,6 +305,113 @@ async function lockFree(h: Awaited<ReturnType<typeof host>>): Promise<boolean> {
 }
 
 describe("Root Native TUI wiring", () => {
+  const matchingAuthObservation = async () => ({
+    herdrVersion: "0.9.4",
+    protocolVersion: 22,
+    credential: "present" as const,
+    authentication: "authenticated" as const,
+  });
+
+  it("starts management without a profile when explicit opt-in and trusted observations match", async () => {
+    const h = await host();
+    const root = h.context({ type: "session", sessionID: h.rootId });
+    const cleanup = await setupTui(root.ctx, {
+      env: { ...h.env, HERDR_CHILD_PANES: "true" },
+      herdr: h.herdr,
+      authObservation: matchingAuthObservation,
+      pollMs: 20,
+    });
+    if (cleanup) cleanups.push(cleanup);
+
+    await vi.waitFor(() => expect(root.dataListen).toHaveBeenCalledTimes(1));
+    await cleanup?.();
+  });
+
+  it("starts management from an explicit plugin option without the environment opt-in", async () => {
+    const h = await host();
+    const root = h.context(
+      { type: "session", sessionID: h.rootId },
+      { childPanes: { enabled: true } },
+    );
+    const cleanup = await setupTui(root.ctx, {
+      env: h.env,
+      herdr: h.herdr,
+      authObservation: matchingAuthObservation,
+      pollMs: 20,
+    });
+    if (cleanup) cleanups.push(cleanup);
+
+    await vi.waitFor(() => expect(root.dataListen).toHaveBeenCalledTimes(1));
+    await cleanup?.();
+  });
+
+  it("lets an explicit disabled plugin option override environment opt-in", async () => {
+    const h = await host();
+    const root = h.context(
+      { type: "session", sessionID: h.rootId },
+      { childPanes: { enabled: false } },
+    );
+    const cleanup = await setupTui(root.ctx, {
+      env: { ...h.env, HERDR_CHILD_PANES: "true" },
+      herdr: h.herdr,
+      authObservation: matchingAuthObservation,
+      pollMs: 20,
+    });
+    if (cleanup) cleanups.push(cleanup);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(root.dataListen).not.toHaveBeenCalled();
+    await cleanup?.();
+  });
+
+  it.each([
+    ["feature switch absent", undefined, matchingAuthObservation],
+    ["feature switch disabled", "false", matchingAuthObservation],
+    [
+      "trusted observations do not match an approved profile",
+      "true",
+      async () => ({
+        herdrVersion: "0.9.4",
+        protocolVersion: 99,
+        credential: "present" as const,
+        authentication: "authenticated" as const,
+      }),
+    ],
+  ])("does not infer a profile when %s", async (_reason, enabled, authObservation) => {
+    const h = await host();
+    const root = h.context({ type: "session", sessionID: h.rootId });
+    const cleanup = await setupTui(root.ctx, {
+      env: { ...h.env, ...(enabled === undefined ? {} : { HERDR_CHILD_PANES: enabled }) },
+      herdr: h.herdr,
+      authObservation,
+      pollMs: 20,
+    });
+    if (cleanup) cleanups.push(cleanup);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(root.dataListen).not.toHaveBeenCalled();
+    await cleanup?.();
+  });
+
+  it("keeps explicit profile activation working", async () => {
+    const h = await host();
+    const root = h.context({ type: "session", sessionID: h.rootId });
+    const cleanup = await setupTui(root.ctx, {
+      env: {
+        ...h.env,
+        HERDR_CHILD_PANES: "true",
+        HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service",
+      },
+      herdr: h.herdr,
+      authObservation: matchingAuthObservation,
+      pollMs: 20,
+    });
+    if (cleanup) cleanups.push(cleanup);
+
+    await vi.waitFor(() => expect(root.dataListen).toHaveBeenCalledTimes(1));
+    await cleanup?.();
+  });
+
   it("does not create a diagnostics file unless Debug is explicitly enabled", async () => {
     const h = await host();
     const root = h.context({ type: "session", sessionID: h.rootId });

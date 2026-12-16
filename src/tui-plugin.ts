@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui";
-import { resolveAuthActivation } from "./auth-catalog.js";
+import { resolveAuthActivation, resolveAuthProfile } from "./auth-catalog.js";
 import type { AuthObservation } from "./auth-profile.js";
-import { parseConfig } from "./config.js";
+import { type ChildPanesOptions, parseConfig } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
 import { herdrSessionIdentity } from "./herdr-session.js";
 import { createNativeManagement } from "./native-management.js";
@@ -28,6 +28,7 @@ import {
   type RuntimeDiagnostics,
   createRuntimeDiagnostics,
 } from "./runtime-diagnostics.js";
+import { canonicalServerUrl } from "./server-url.js";
 
 type Context = Plugin.Context;
 type Passive = ReturnType<typeof createPassiveManagement>;
@@ -81,15 +82,16 @@ function resolveManagement(
   env: NodeJS.ProcessEnv,
   herdr: TypedClient,
   deps: TuiDependencies,
+  profile: string | undefined,
+  observation: () => Promise<Omit<AuthObservation, "server"> | undefined>,
+  config = parseConfig(env),
 ): TuiDependencies["startManagement"] {
   if (deps.startManagement) return deps.startManagement;
-  const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
-  const config = parseConfig(env);
   const limitedUseSelected =
     env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
   const activation = resolveAuthActivation(
     profile,
-    activationEnabled(profile, env, config.enabled),
+    activationEnabled(profile, env, config.enabled, config.enabled),
     limitedUseSelected,
   );
   if (!profile || activation.kind === "denied") return;
@@ -104,20 +106,58 @@ function resolveManagement(
     limitedUseOptIn,
     diagnose: (status) => showActivationDiagnostic(ctx, status),
     diagnostics: deps.diagnostics,
-    observation: deps.authObservation ?? createDefaultRootAuthObservation(ctx),
+    observation,
     completionTimeoutMs: deps.completionTimeoutMs,
     completionPollMs: deps.completionPollMs,
   });
+}
+
+async function selectAuthProfile(
+  ctx: Context,
+  env: NodeJS.ProcessEnv,
+  observation: () => Promise<Omit<AuthObservation, "server"> | undefined>,
+  explicitlyOptedIn: boolean,
+): Promise<string | undefined> {
+  const configuredProfile = env.HERDR_CHILD_PANES_AUTH_PROFILE;
+  if (configuredProfile !== undefined) return nonEmpty(configuredProfile);
+  if (!explicitlyOptedIn) return;
+
+  try {
+    const [server, auth] = await Promise.all([
+      ctx.client.server.info({ signal: AbortSignal.timeout(OPEN_CODE_READ_TIMEOUT_MS) }),
+      observation(),
+    ]);
+    if (!auth) return;
+    return resolveAuthProfile({
+      server: {
+        pid: server.pid,
+        version: server.version,
+        canonicalUrl: canonicalServerUrl(server.urls[0]) ?? "",
+      },
+      ...auth,
+    });
+  } catch {
+    return;
+  }
 }
 
 function activationEnabled(
   profile: string | undefined,
   env: NodeJS.ProcessEnv,
   fallback: boolean,
+  explicitlyOptedIn = explicitlyEnabled(env.HERDR_CHILD_PANES),
 ): boolean {
-  return profile === "candidate-a-local-service-2.5.1"
-    ? explicitlyEnabled(env.HERDR_CHILD_PANES)
-    : fallback;
+  return profile === "candidate-a-local-service-2.5.1" ? explicitlyOptedIn : fallback;
+}
+
+function childPanesOptions(options: Plugin.Context["options"]): ChildPanesOptions {
+  const value = options.childPanes;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const childPanes = value as Record<string, unknown>;
+  return {
+    enabled: childPanes.enabled,
+    maxPanes: childPanes.maxPanes,
+  };
 }
 
 /**
@@ -211,15 +251,21 @@ async function setupRoot(
   deps: TuiDependencies,
 ): Promise<Plugin.Cleanup | undefined> {
   const prerequisites = herdrEnvironment(env);
-  const config = parseConfig(env);
   const diagnostics = deps.diagnostics;
   if (!prerequisites) {
     diagnostics?.record("activation.setup", "missing-herdr-environment");
     showActivationDiagnostic(ctx, "herdr-environment-missing");
     return;
   }
-  const profile = nonEmpty(env.HERDR_CHILD_PANES_AUTH_PROFILE);
-  const isEnabled = activationEnabled(profile, env, config.enabled);
+  const options = childPanesOptions(ctx.options);
+  const config = parseConfig(env, options);
+  const explicitlyOptedIn =
+    typeof options.enabled === "boolean"
+      ? options.enabled
+      : explicitlyEnabled(env.HERDR_CHILD_PANES);
+  const observation = deps.authObservation ?? createDefaultRootAuthObservation(ctx);
+  const profile = await selectAuthProfile(ctx, env, observation, explicitlyOptedIn);
+  const isEnabled = activationEnabled(profile, env, config.enabled, explicitlyOptedIn);
   diagnostics?.record("activation.decision", isEnabled ? "enabled" : "disabled");
   if (!isEnabled) {
     showActivationDiagnostic(ctx, "activation-disabled");
@@ -253,7 +299,7 @@ async function setupRoot(
     context: { ...prerequisites, passive: false },
     diagnostics,
   });
-  const startManagement = resolveManagement(ctx, env, herdr, deps);
+  const startManagement = resolveManagement(ctx, env, herdr, deps, profile, observation, config);
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const retryMs = deps.retryMs ?? DEFAULT_RETRY_MS;
 

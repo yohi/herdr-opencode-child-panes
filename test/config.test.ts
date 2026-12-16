@@ -25,6 +25,32 @@ describe("parseConfig", () => {
     });
   });
 
+  it("prefers valid Native TUI child-pane options over environment values", () => {
+    expect(
+      parseConfig(
+        { HERDR_CHILD_PANES: "false", HERDR_CHILD_PANES_MAX: "4" },
+        { enabled: true, maxPanes: 1 },
+      ),
+    ).toEqual({
+      ...DEFAULT_CONFIG,
+      enabled: true,
+      maxPanes: 1,
+    });
+  });
+
+  it("falls back to environment values for invalid Native TUI child-pane options", () => {
+    expect(
+      parseConfig(
+        { HERDR_CHILD_PANES: "false", HERDR_CHILD_PANES_MAX: "2" },
+        { enabled: "true", maxPanes: 0 },
+      ),
+    ).toEqual({
+      ...DEFAULT_CONFIG,
+      enabled: false,
+      maxPanes: 2,
+    });
+  });
+
   it("falls back to defaults for invalid numeric values", () => {
     const env = {
       HERDR_CHILD_PANES_IDLE_MS: "not-a-number",

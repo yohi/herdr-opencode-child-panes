@@ -11,6 +11,11 @@ export const DEFAULT_CONFIG: HerdrChildPanesConfig = {
 
 const VALID_DIRECTIONS: readonly Direction[] = ["auto", "right", "down"];
 
+export interface ChildPanesOptions {
+  readonly enabled?: unknown;
+  readonly maxPanes?: unknown;
+}
+
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   const normalized = value.trim().toLowerCase();
@@ -46,11 +51,22 @@ function parseDirection(value: string | undefined, fallback: Direction): Directi
  *
  * Invalid optional values fall back to defaults rather than throwing.
  */
-export function parseConfig(env: NodeJS.ProcessEnv = process.env): HerdrChildPanesConfig {
+export function parseConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  options: ChildPanesOptions = {},
+): HerdrChildPanesConfig {
   return {
-    enabled: parseBoolean(env.HERDR_CHILD_PANES, DEFAULT_CONFIG.enabled),
+    enabled:
+      typeof options.enabled === "boolean"
+        ? options.enabled
+        : parseBoolean(env.HERDR_CHILD_PANES, DEFAULT_CONFIG.enabled),
     idleGraceMs: parsePositiveInt(env.HERDR_CHILD_PANES_IDLE_MS, DEFAULT_CONFIG.idleGraceMs),
-    maxPanes: parsePositiveInt(env.HERDR_CHILD_PANES_MAX, DEFAULT_CONFIG.maxPanes),
+    maxPanes:
+      typeof options.maxPanes === "number" &&
+      Number.isInteger(options.maxPanes) &&
+      options.maxPanes >= 1
+        ? options.maxPanes
+        : parsePositiveInt(env.HERDR_CHILD_PANES_MAX, DEFAULT_CONFIG.maxPanes),
     direction: parseDirection(env.HERDR_CHILD_PANES_DIRECTION, DEFAULT_CONFIG.direction),
     closeRetries: DEFAULT_CONFIG.closeRetries,
     debug: parseBoolean(env.HERDR_CHILD_PANES_DEBUG, DEFAULT_CONFIG.debug),

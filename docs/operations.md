@@ -194,12 +194,12 @@ The maximum number of concurrently managed child panes is controlled by `HERDR_C
 
 | Symptom | Check |
 | --- | --- |
-| No panes appear | `HERDR_ENV` and `HERDR_PANE_ID` are present; `HERDR_CHILD_PANES` is not disabled. |
-| 2.5.1 remains inactive | Use the exact `candidate-a-local-service-2.5.1` Profile and explicitly enable `HERDR_CHILD_PANES` with `1`, `true`, or `yes` (without surrounding whitespace); inspect the startup toast. |
+| No panes appear | `HERDR_ENV` and `HERDR_PANE_ID` are present; the Native `./tui` plugin is loaded; `HERDR_CHILD_PANES` is explicitly enabled for automatic profile selection; trusted observations uniquely match an approved profile. |
+| 2.5.1 remains inactive | Explicitly enable `HERDR_CHILD_PANES` with `1`, `true`, or `yes` (without surrounding whitespace); the profile variable may be omitted when fresh observations uniquely match the approved 2.5.1 policy. Inspect the startup toast and confirm the updated plugin artifact is loaded. |
 | Pane opens but stays blank | `opencode` is on the `PATH` in the new pane; the OpenCode server is reachable. |
 | Too many panes | `HERDR_CHILD_PANES_MAX` value and active registered sessions with pane IDs. |
 | Idle panes stay open | `HERDR_CHILD_PANES_IDLE_MS`; whether active status keeps resetting the timer. |
-| 2.5.1 idle pane stays open | In the candidate branch, confirm the exact profile, feature switch, matching authenticated service, and product `./tui` entry. Idle Close uses `HERDR_CHILD_PANES_IDLE_MS`; the Lab-only environment variables do not enable product management. |
+| 2.5.1 idle pane stays open | In the candidate branch, confirm the feature switch, matching authenticated service, unique approved profile selection, and product `./tui` entry. Idle Close uses `HERDR_CHILD_PANES_IDLE_MS`; the Lab-only environment variables do not enable product management. |
 | A closed idle pane does not reopen | Supported V2 activity arrived; capacity was available; session was not deleted; ownership and attach evidence remained valid. |
 | Attach logs show no server details | Expected: credentials and query strings are intentionally removed. |
 | Panes closed externally confuse the plugin | Restart OpenCode to rebuild layout state for new children. |
