@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.4.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.3.0...v2.4.0) (2026-12-16)
+
+
+### Features
+
+* support automatic auth profile and plugin options ([e068425](https://github.com/yohi/herdr-opencode-child-panes/commit/e068425c5d5601cb0e53a04bf814572e0466cd00))
+* 子ペイン設定と認証プロファイル自動選択を追加 ([f99a675](https://github.com/yohi/herdr-opencode-child-panes/commit/f99a6750777c6705a3eda033e674dde8ce5b6483))
+
+
+### Bug Fixes
+
+* 明示的な無効化を優先 ([86e3589](https://github.com/yohi/herdr-opencode-child-panes/commit/86e358908170c571a3fe656ca3b6eb86374fd6c5))
+
 ## [2.3.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.2.0...v2.3.0) (2026-12-15)
 
 
