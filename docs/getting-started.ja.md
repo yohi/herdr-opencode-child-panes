@@ -6,7 +6,7 @@
 > この文書は [English version](../docs/getting-started.md) の日本語訳です。
 > 内容に相違がある場合は、英語版を権威あるものとします。
 
-> **現行のV2候補について:** Issue #68の候補BranchではOpenCode `2.5.1`／Herdr `0.9.4`／Protocol `22`のPolicyを`VERIFIED`／`APPROVED`とし、`defaultEnabled: false`を維持しています。機能を有効にするには`HERDR_CHILD_PANES=true`が必要です。Profile変数を省略した場合は、新しい信頼できる観測が一意に一致するときだけ、承認済みProfileを選択します。最終判断はHuman Owner待ちです。Runtime受入はPARTIALで、Child Aの正常Idle Closeと容量解放はPASS、Child BのAttachとRoot／他Pane保全はUNKNOWNです。候補Branchは`master`やリリース済みPackageと異なり、本番配備しないでください。詳細は[英語版の現行条件](../docs/getting-started.md)を参照してください。
+> **現行のV2候補について:** Issue #68の候補BranchではOpenCode `2.5.1`／Herdr `0.9.4`／Protocol `22`のPolicyを`VERIFIED`／`APPROVED`とし、`defaultEnabled: false`を維持しています。自動Profile選択には`HERDR_CHILD_PANES=true`またはBoolean値の`options.childPanes.enabled: true`が必要です。環境変数またはOptionのいずれかに明示的な無効化があれば、他方の有効化より優先されます。Opt-in後はProfile未設定だけでは停止しません。Profile選択はRuntime認証やHerdr操作許可とは別です。最終判断はHuman Owner待ちです。Runtime受入はPARTIALで、Child Aの正常Idle Closeと容量解放はPASS、Child BのAttachとRoot／他Pane保全はUNKNOWNです。候補Branchは`master`やリリース済みPackageと異なり、本番配備しないでください。詳細は[英語版の現行条件](../docs/getting-started.md)を参照してください。
 
 このガイドでは、`herdr-opencode-child-panes` のインストールと動作確認までの手順を説明します。
 
@@ -51,6 +51,8 @@ cp -r dist <opencode-plugins-dir>/herdr-opencode-child-panes
 OpenCode を再起動してプラグインを読み込みます。
 
 ## 最初の子ペインを確認する
+
+> この歴史的手順は現行V2候補の有効化手順ではありません。候補のOpt-inと無効化・Rollbackについては[英語版の現行条件](../docs/getting-started.md)と[設定](configuration.ja.md)を参照してください。
 
 1. OpenCode ルートセッションをホストする Herdr ペインを開きます。
 2. エージェントにサブエージェントを起動するよう依頼します。例:

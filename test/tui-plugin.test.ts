@@ -365,6 +365,40 @@ describe("Root Native TUI wiring", () => {
   });
 
   it.each([
+    ["env false / option true / automatic profile", "false", true, undefined],
+    ["env true / option false / automatic profile", "true", false, undefined],
+    ["env false / option true / explicit profile", "false", true, "candidate-a-local-service"],
+    ["env true / option false / explicit profile", "true", false, "candidate-a-local-service"],
+  ] as const)(
+    "stops before Root observation for %s",
+    async (_name, enabled, optionEnabled, profile) => {
+      const h = await host();
+      const root = h.context(
+        { type: "session", sessionID: h.rootId },
+        { childPanes: { enabled: optionEnabled } },
+      );
+      const authObservation = vi.fn(matchingAuthObservation);
+      const cleanup = await setupTui(root.ctx, {
+        env: {
+          ...h.env,
+          HERDR_CHILD_PANES: enabled,
+          ...(profile === undefined ? {} : { HERDR_CHILD_PANES_AUTH_PROFILE: profile }),
+        },
+        herdr: h.herdr,
+        authObservation,
+        pollMs: 20,
+      });
+      if (cleanup) cleanups.push(cleanup);
+
+      expect(authObservation).not.toHaveBeenCalled();
+      expect(h.serverInfoRequests).toHaveLength(0);
+      expect(h.sessionGetRequests).toHaveLength(0);
+      expect(root.dataListen).not.toHaveBeenCalled();
+      await cleanup?.();
+    },
+  );
+
+  it.each([
     ["feature switch absent", undefined, matchingAuthObservation],
     ["feature switch disabled", "false", matchingAuthObservation],
     [
@@ -393,13 +427,12 @@ describe("Root Native TUI wiring", () => {
     await cleanup?.();
   });
 
-  it("keeps explicit profile activation working", async () => {
+  it("preserves the OpenCode 2.3.2 explicit profile path without opt-in", async () => {
     const h = await host();
     const root = h.context({ type: "session", sessionID: h.rootId });
     const cleanup = await setupTui(root.ctx, {
       env: {
         ...h.env,
-        HERDR_CHILD_PANES: "true",
         HERDR_CHILD_PANES_AUTH_PROFILE: "candidate-a-local-service",
       },
       herdr: h.herdr,

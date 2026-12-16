@@ -16,6 +16,11 @@ export interface ChildPanesOptions {
   readonly maxPanes?: unknown;
 }
 
+export interface ActivationPolicy {
+  readonly enabled: boolean;
+  readonly explicitlyOptedIn: boolean;
+}
+
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   const normalized = value.trim().toLowerCase();
@@ -46,6 +51,21 @@ function parseDirection(value: string | undefined, fallback: Direction): Directi
   return VALID_DIRECTIONS.find((direction) => direction === normalized) ?? fallback;
 }
 
+export function resolveActivationPolicy(
+  env: NodeJS.ProcessEnv,
+  options: ChildPanesOptions = {},
+): ActivationPolicy {
+  const enabled =
+    parseBoolean(env.HERDR_CHILD_PANES, DEFAULT_CONFIG.enabled) && options.enabled !== false;
+  const explicitlyOptedIn =
+    enabled &&
+    (options.enabled === true ||
+      (env.HERDR_CHILD_PANES !== undefined &&
+        env.HERDR_CHILD_PANES.trim() === env.HERDR_CHILD_PANES &&
+        ["1", "true", "yes"].includes(env.HERDR_CHILD_PANES.toLowerCase())));
+  return { enabled, explicitlyOptedIn };
+}
+
 /**
  * Parse plugin configuration from environment variables.
  *
@@ -55,11 +75,9 @@ export function parseConfig(
   env: NodeJS.ProcessEnv = process.env,
   options: ChildPanesOptions = {},
 ): HerdrChildPanesConfig {
+  const activation = resolveActivationPolicy(env, options);
   return {
-    enabled:
-      typeof options.enabled === "boolean"
-        ? options.enabled
-        : parseBoolean(env.HERDR_CHILD_PANES, DEFAULT_CONFIG.enabled),
+    enabled: activation.enabled,
     idleGraceMs: parsePositiveInt(env.HERDR_CHILD_PANES_IDLE_MS, DEFAULT_CONFIG.idleGraceMs),
     maxPanes:
       typeof options.maxPanes === "number" &&

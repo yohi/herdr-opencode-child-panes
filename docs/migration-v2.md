@@ -22,9 +22,13 @@
 | `unauthenticated` | `UNVERIFIED` | `NOT_APPROVED` | — |
 
 The built-in TUI manager preserves the fixed-catalog `VERIFIED` + `APPROVED`
-gate. For the 2.5.1 candidate branch, activation still requires the exact
-profile and `HERDR_CHILD_PANES=true`; neither is enabled by default, and the
-legacy `HERDR_CHILD_PANES_LIMITED_USE` selector is not required. A fresh
+gate. Automatic profile selection requires explicit opt-in through
+`HERDR_CHILD_PANES=true` or Boolean `options.childPanes.enabled: true`; an
+explicit disable in either source dominates an enable in the other. The
+2.3.2 explicit-profile path remains compatible, while 2.5.1 still requires
+explicit opt-in. An unset profile does not stop an opted-in Root, and an
+invalid explicit profile never falls back to automatic selection. The legacy
+`HERDR_CHILD_PANES_LIMITED_USE` selector is not required. A fresh
 authenticated observation of the registered service and every existing
 ownership, authority, target, replay, executable-attestation, and rollback
 guard still apply. No configuration can alter catalog policy. The product
@@ -75,16 +79,17 @@ policy.
 The required credential remains an operational secret. Same-OS-user visibility
 of the Child's exec-time environment through Linux `/proc/<pid>/environ` is a
 residual risk; catalog approval in this candidate branch does not accept or
-reduce it. Disable by setting `HERDR_CHILD_PANES=false`, unsetting
-`HERDR_CHILD_PANES_AUTH_PROFILE`, and restarting the Root TUI. Rollback does
-not close existing Child panes; preserve unknown panes and unresolved Recovery
-Markers.
+reduce it. Disable by setting `HERDR_CHILD_PANES=false` or Boolean
+`options.childPanes.enabled: false`, unsetting
+`HERDR_CHILD_PANES_AUTH_PROFILE`, and restarting the Root TUI. Either explicit
+disable dominates an enable in the other source. Rollback does not close
+existing Child panes; preserve unknown panes and unresolved Recovery Markers.
 
 ### How to migrate
 1. Remove `herdr-opencode-child-panes` from the OpenCode **server** `plugin` list (`options.serverUrl` / `HERDR_CHILD_PANES_SERVER_URL` are no longer read).
 2. The package exposes the TUI entry (`./tui`), but loading it is not production enablement; do not use it as a production replacement before technical verification and host acceptance.
 3. Herdr supplies `HERDR_ENV`, `HERDR_PANE_ID` and `HERDR_SOCKET_PATH` to the Root TUI. `HERDR_SESSION` is optional for the default session and is normalized internally to `default` when absent; the passive Child also needs Herdr workspace and tab identity. Do not synthesize them outside a Herdr-managed pane. Only variables documented in the current [configuration reference](configuration.md) are consumed; in particular, `HERDR_CHILD_PANES_SERVER_URL` is no longer read.
-4. Explicit profile selection remains supported. When `HERDR_CHILD_PANES_AUTH_PROFILE` is unset, the Native TUI entry selects only a unique approved profile matching fresh trusted observations; automatic selection requires `HERDR_CHILD_PANES=true`. The 2.5.1 candidate branch also requires bounded `HERDR_CHILD_PANES_MAX=1` evaluation; consult the [configuration reference](configuration.md). Do not use released `2.2.0` for this candidate and do not deploy it to production. An already-loaded release must be replaced with an updated artifact to gain automatic profile selection.
+4. Explicit profile selection remains supported, including the existing OpenCode 2.3.2 path. When `HERDR_CHILD_PANES_AUTH_PROFILE` is unset, the Native TUI entry selects only a unique approved profile matching fresh trusted observations; automatic selection requires explicit opt-in through `HERDR_CHILD_PANES=true` or Boolean `options.childPanes.enabled: true`, and either explicit disable dominates. An unset profile alone is not a stop switch after opt-in. Invalid explicit profiles do not fall back to automatic selection. The 2.5.1 candidate branch also requires bounded `HERDR_CHILD_PANES_MAX=1` evaluation; consult the [configuration reference](configuration.md). Do not use released `2.2.0` for this candidate and do not deploy it to production. An already-loaded release must be replaced with an updated artifact to gain automatic profile selection.
 
 ### Scope and residual risk
 - Linux, same host, same OS user, registered local OpenCode service only. Remote, standalone, unauthenticated servers and other platforms are unsupported.

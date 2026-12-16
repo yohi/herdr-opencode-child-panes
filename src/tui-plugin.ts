@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui";
 import { resolveAuthActivation, resolveAuthProfile } from "./auth-catalog.js";
 import type { AuthObservation } from "./auth-profile.js";
-import { type ChildPanesOptions, parseConfig } from "./config.js";
+import { type ChildPanesOptions, parseConfig, resolveActivationPolicy } from "./config.js";
 import { createTypedHerdrClient } from "./herdr-client.js";
 import { herdrSessionIdentity } from "./herdr-session.js";
 import { createNativeManagement } from "./native-management.js";
@@ -85,13 +85,14 @@ function resolveManagement(
   profile: string | undefined,
   observation: () => Promise<Omit<AuthObservation, "server"> | undefined>,
   config = parseConfig(env),
+  explicitlyOptedIn = explicitlyEnabled(env.HERDR_CHILD_PANES),
 ): TuiDependencies["startManagement"] {
   if (deps.startManagement) return deps.startManagement;
   const limitedUseSelected =
     env.HERDR_CHILD_PANES_LIMITED_USE === "1" && explicitlyEnabled(env.HERDR_CHILD_PANES);
   const activation = resolveAuthActivation(
     profile,
-    activationEnabled(profile, env, config.enabled, config.enabled),
+    activationEnabled(profile, config.enabled, explicitlyOptedIn),
     limitedUseSelected,
   );
   if (!profile || activation.kind === "denied") return;
@@ -143,11 +144,11 @@ async function selectAuthProfile(
 
 function activationEnabled(
   profile: string | undefined,
-  env: NodeJS.ProcessEnv,
-  fallback: boolean,
-  explicitlyOptedIn = explicitlyEnabled(env.HERDR_CHILD_PANES),
+  enabled: boolean,
+  explicitlyOptedIn: boolean,
 ): boolean {
-  return profile === "candidate-a-local-service-2.5.1" ? explicitlyOptedIn : fallback;
+  if (!enabled) return false;
+  return profile === "candidate-a-local-service-2.5.1" ? explicitlyOptedIn : enabled;
 }
 
 function childPanesOptions(options: Plugin.Context["options"]): ChildPanesOptions {
@@ -258,14 +259,17 @@ async function setupRoot(
     return;
   }
   const options = childPanesOptions(ctx.options);
+  const activationPolicy = resolveActivationPolicy(env, options);
   const config = parseConfig(env, options);
-  const explicitlyOptedIn =
-    typeof options.enabled === "boolean"
-      ? options.enabled
-      : explicitlyEnabled(env.HERDR_CHILD_PANES);
+  const explicitlyOptedIn = activationPolicy.explicitlyOptedIn;
+  if (!activationPolicy.enabled) {
+    diagnostics?.record("activation.decision", "disabled");
+    showActivationDiagnostic(ctx, "activation-disabled");
+    return;
+  }
   const observation = deps.authObservation ?? createDefaultRootAuthObservation(ctx);
   const profile = await selectAuthProfile(ctx, env, observation, explicitlyOptedIn);
-  const isEnabled = activationEnabled(profile, env, config.enabled, explicitlyOptedIn);
+  const isEnabled = activationEnabled(profile, activationPolicy.enabled, explicitlyOptedIn);
   diagnostics?.record("activation.decision", isEnabled ? "enabled" : "disabled");
   if (!isEnabled) {
     showActivationDiagnostic(ctx, "activation-disabled");
@@ -299,7 +303,16 @@ async function setupRoot(
     context: { ...prerequisites, passive: false },
     diagnostics,
   });
-  const startManagement = resolveManagement(ctx, env, herdr, deps, profile, observation, config);
+  const startManagement = resolveManagement(
+    ctx,
+    env,
+    herdr,
+    deps,
+    profile,
+    observation,
+    config,
+    explicitlyOptedIn,
+  );
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const retryMs = deps.retryMs ?? DEFAULT_RETRY_MS;
 

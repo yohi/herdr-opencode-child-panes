@@ -101,6 +101,10 @@ Human Ownerの最終採用判断は未完了です。明示Profile・機能選�
 Local Serviceでの新しい認証が必要です。既存のOwnership、Authority、
 対象Identity、Replay、Executable Attestation、Guarded Rollback、Close検証は
 変更していません。
+自動Profile選択の明示Opt-inには`HERDR_CHILD_PANES=true`またはBoolean値の
+`options.childPanes.enabled: true`を使用できます。環境変数またはOptionの
+どちらかに明示的な無効化があれば、他方の有効化より優先されます。
+Profile選択はRuntime認証やHerdr操作許可とは別です。
 
 通常製品の`./tui` Entryでは、この承認済みProfileに対して
 `HERDR_CHILD_PANES_IDLE_MS`後に自動Idle Closeを実行します。別Entryの
@@ -129,11 +133,13 @@ Runtime Identityはロード済みJavaScript Artifact Treeから計算され、�
 
 Linux `/proc/<pid>/environ`を通じて同一OSユーザーがChildの起動時Environmentを見られるCredential残余リスクは残ります。候補承認はこのリスクを受け入れたり減らしたりしません。
 
-機能を無効化するには`HERDR_CHILD_PANES=false`を設定し、
-`HERDR_CHILD_PANES_AUTH_PROFILE`を未設定にしてRoot TUIを再起動します。
-Rollbackでは既存Child Paneを閉じません。所有権を確認できないPaneを閉じたり、
-未解決Recovery Markerを削除したりしないでください。自動Idle Closeは完全な
-Guard検証を通り、Close確認後にのみ容量を解放します。
+機能を無効化するには`HERDR_CHILD_PANES=false`またはBoolean値の
+`options.childPanes.enabled: false`を設定し、`HERDR_CHILD_PANES_AUTH_PROFILE`を
+未設定にしてRoot TUIを再起動します。どちらか一方の明示的な無効化が、
+他方の有効化より優先されます。Opt-in済みの場合、Profile未設定だけでは
+停止しません。Rollbackでは既存Child Paneを閉じません。所有権を確認できない
+Paneを閉じたり、未解決Recovery Markerを削除したりしないでください。
+自動Idle Closeは完全なGuard検証を通り、Close確認後にのみ容量を解放します。
 
 TUIはProfile、環境不足、Version・認証、所有権、管理開始の状態を非機密Toastで表示します。Credential、Authorization Header、会話・Storage本文、生のSession IDは表示しません。Toastが表示されない理由にはPlugin未ロードも含まれます。
 
