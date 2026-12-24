@@ -267,8 +267,23 @@ describe("createRuntimeDiagnostics", () => {
     }
     await Promise.all(diagnostics.map((instance) => instance.flush()));
 
-    const paths = new Set(diagnostics.map((instance) => instance.path()));
-    const files = await Promise.all([...paths].map(async (path) => readFile(path, "utf8")));
+    const instanceDirectories = await readdir(join(directory, "instances"), {
+      withFileTypes: true,
+    });
+    const files = await Promise.all(
+      instanceDirectories
+        .filter((entry) => entry.isDirectory())
+        .map(async (entry) => {
+          const path = join(directory, "instances", entry.name, "runtime-diagnostics.jsonl");
+          const entries = await readdir(join(directory, "instances", entry.name), {
+            withFileTypes: true,
+          });
+          return entries.some((file) => file.isFile() && file.name === "runtime-diagnostics.jsonl")
+            ? readFile(path, "utf8")
+            : "";
+        }),
+    );
+    expect(files.some((file) => file.length > 0)).toBe(true);
     const log = files.join("");
     expect(Buffer.byteLength(log)).toBeLessThanOrEqual(900);
     for (const line of log.trim().split("\n")) expect(() => JSON.parse(line)).not.toThrow();
