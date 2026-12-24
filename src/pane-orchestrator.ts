@@ -660,6 +660,7 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
   function resumeFromIdlePending(sessionId: string): void {
     const timerWasPending = registry.getTimer(sessionId) !== undefined;
     registry.clearTimer(sessionId);
+    idleDuringSpawn.delete(sessionId);
     registry.transitionTo(sessionId, "attached");
     if (timerWasPending) {
       diagnostics?.record("child.lifecycle", "idle-timer-cancelled", childCorrelation(sessionId));

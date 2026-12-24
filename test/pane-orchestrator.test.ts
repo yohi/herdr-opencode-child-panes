@@ -1638,6 +1638,20 @@ describe("createPaneOrchestrator", () => {
       expect(fixture.registry.get("ses_child3")?.state).toBe("attached");
     });
 
+    it("does not restore a deferred idle close after idle then active status during layout", async () => {
+      const fixture = createFixture();
+      const { releaseResize, spawning } = await startChildWhileLayoutIsBlocked(fixture);
+
+      await fixture.orchestrator.handleEvent(idleEvent("ses_child3"));
+      await fixture.orchestrator.handleEvent(statusEvent("ses_child3", "active"));
+      releaseResize();
+      await spawning;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(fixture.closePane).not.toHaveBeenCalledWith("pane-4");
+      expect(fixture.registry.get("ses_child3")?.state).toBe("attached");
+    });
+
     it("ignores a stale timer that fires after the session resumed", async () => {
       // The registry forgets the handle but never really cancels the timer,
       // simulating a stale fire after a resume.
