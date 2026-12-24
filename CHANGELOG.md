@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.4.1](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.4.0...v2.4.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* idle前の子セッション登録待ちを保持 ([f6d6242](https://github.com/yohi/herdr-opencode-child-panes/commit/f6d62423c4e52cb291fae497acb5cff8cdcd2602))
+* idle前の子セッション登録待ちを保持 ([04e9f08](https://github.com/yohi/herdr-opencode-child-panes/commit/04e9f08a95585b91ec05aac8cfd0a70ff7983d27))
+* Sonarの重複分岐と複雑度を解消 ([8a84bce](https://github.com/yohi/herdr-opencode-child-panes/commit/8a84bce8042baaf5ac43850c42b0afd8975417db))
+* Sonar品質ゲート違反を解消 ([d5b9423](https://github.com/yohi/herdr-opencode-child-panes/commit/d5b9423f5465534956b386a3e0301d89836096d7))
+* レイアウト中の active 状態を反映 ([429b55a](https://github.com/yohi/herdr-opencode-child-panes/commit/429b55aa8607aa0b39c8c07d9f9feda95aa10ee3))
+* レイアウト調整中の再開で遅延アイドルを解除 ([1dfbff8](https://github.com/yohi/herdr-opencode-child-panes/commit/1dfbff8e9db7f35af0244396e7582197181c3f5b))
+* 登録待ち中の再稼働で保留idleを解除する ([3226f89](https://github.com/yohi/herdr-opencode-child-panes/commit/3226f89d523f4c18802e3c022187ba3206f01397))
+
 ## [2.4.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.3.0...v2.4.0) (2026-12-16)
 
 
