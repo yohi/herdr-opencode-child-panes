@@ -400,11 +400,13 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
    */
   function enqueueSpawn(session: ChildSession, kind: SpawnKind): Promise<void> {
     if (!reserveSpawn(session.sessionId, kind)) {
+      idleDuringSpawn.delete(session.sessionId);
       return Promise.resolve();
     }
     if (!registry.transitionTo(session.sessionId, "spawning")) {
       spawnReservations.delete(session.sessionId);
       registry.releasePaneCapacityReservation(session.sessionId);
+      idleDuringSpawn.delete(session.sessionId);
       return Promise.resolve();
     }
 
@@ -649,6 +651,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       }
     } finally {
       ownershipPending.delete(sessionId);
+      if (!registry.has(sessionId)) {
+        idleDuringSpawn.delete(sessionId);
+      }
     }
   }
 
@@ -674,6 +679,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
       if (deletedBeforeRegistration.has(sessionId)) {
         // The child was deleted before registration: its work is dead.
         return;
+      }
+      if (signalKind === "active_status" && ownershipPending.has(sessionId)) {
+        idleDuringSpawn.delete(sessionId);
       }
       pendingSpawnRequests.add(sessionId);
       diagnostics?.record("spawn.decision", "pending", childCorrelation(sessionId));
