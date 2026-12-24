@@ -15,7 +15,7 @@ import {
 } from "../src/pane-orchestrator.js";
 import type { RuntimeDiagnostics } from "../src/runtime-diagnostics.js";
 import type { HerdrChildPanesConfig, HerdrClient } from "../src/types.js";
-import type { NormalizedPaneEvent as Event } from "../src/v2-events.js";
+import { type NormalizedPaneEvent as Event, normalizeV2Event } from "../src/v2-events.js";
 
 const SERVER_URL = new URL("http://localhost:3000");
 const CALLER_PANE_ID = "pane-1";
@@ -362,6 +362,136 @@ describe("runtime lifecycle diagnostics", () => {
 });
 
 describe("runtime diagnostic correlation", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function startDelayedRegistration(fixture: Fixture): {
+    readonly registration: Promise<void>;
+    readonly resolveOwnership: (owned: boolean) => void;
+  } {
+    let resolveOwnership: ((owned: boolean) => void) | undefined;
+    fixture.isOwnedChild.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveOwnership = resolve;
+        }),
+    );
+    const registration = fixture.orchestrator.handleEvent(createdEvent(CHILD_ID, PARENT_ID));
+    if (!resolveOwnership) throw new Error("Ownership resolver did not start");
+    return { registration, resolveOwnership };
+  }
+
+  function activeExecutionEvent(): Event {
+    const event = normalizeV2Event({
+      type: "session.execution.started",
+      data: { sessionID: CHILD_ID },
+    });
+    if (!event) throw new Error("Execution start was not normalized");
+    return event;
+  }
+
+  it("keeps a pending activity request when idle arrives before ownership registration completes", async () => {
+    const fixture = createFixture();
+    const { registration, resolveOwnership } = startDelayedRegistration(fixture);
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    resolveOwnership(true);
+    await registration;
+
+    expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+    expect(fixture.attach).toHaveBeenCalledWith(expect.objectContaining({ sessionId: CHILD_ID }));
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("idle_pending");
+    await fixture.orchestrator.dispose();
+  });
+
+  it("cancels a pending idle close when normalized active work arrives before registration", async () => {
+    const fixture = createFixture();
+    const { registration, resolveOwnership } = startDelayedRegistration(fixture);
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(activeExecutionEvent());
+    resolveOwnership(true);
+    await registration;
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("attached");
+    expect(fixture.closePane).not.toHaveBeenCalled();
+    await fixture.orchestrator.dispose();
+  });
+
+  it("keeps the final idle after activity-idle-active-idle before registration", async () => {
+    const fixture = createFixture();
+    const { registration, resolveOwnership } = startDelayedRegistration(fixture);
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(activeExecutionEvent());
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    resolveOwnership(true);
+    await registration;
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("reopenable");
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+    await fixture.orchestrator.dispose();
+  });
+
+  it("does not let ordinary message activity cancel a pending idle close", async () => {
+    const fixture = createFixture();
+    const { registration, resolveOwnership } = startDelayedRegistration(fixture);
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(messageUpdatedEvent(CHILD_ID));
+    resolveOwnership(true);
+    await registration;
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("reopenable");
+    expect(fixture.closePane).toHaveBeenCalledTimes(1);
+    await fixture.orchestrator.dispose();
+  });
+
+  it("clears pre-registration idle state when ownership is rejected", async () => {
+    const fixture = createFixture();
+    const first = startDelayedRegistration(fixture);
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    first.resolveOwnership(false);
+    await first.registration;
+
+    const second = startDelayedRegistration(fixture);
+    second.resolveOwnership(true);
+    await second.registration;
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("attached");
+    expect(fixture.closePane).not.toHaveBeenCalled();
+    await fixture.orchestrator.dispose();
+  });
+
+  it("does not retain pre-registration idle state when spawn capacity is unavailable", async () => {
+    const fixture = createFixture({ maxPanes: 0 });
+    const { registration, resolveOwnership } = startDelayedRegistration(fixture);
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    resolveOwnership(true);
+    await registration;
+
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("ignored");
+    expect(fixture.registry.paneCapacityCount()).toBe(0);
+    expect(fixture.splitPane).not.toHaveBeenCalled();
+    await fixture.orchestrator.dispose();
+  });
+
   it("correlates activity-before-registration through split and attach without session identifiers", async () => {
     const records: Array<{
       event: string;
@@ -458,6 +588,51 @@ async function startDelayedAttachAndIdle(fixture: Fixture): Promise<{
 
   return {
     releaseAttach: (attached) => resolveAttach?.(attached),
+    spawning,
+  };
+}
+
+async function startChildWhileLayoutIsBlocked(fixture: Fixture): Promise<{
+  readonly releaseResize: () => void;
+  readonly spawning: Promise<void>;
+}> {
+  const paneIds = ["pane-2", "pane-3", "pane-4"];
+  let splitIndex = 0;
+  fixture.splitPane.mockImplementation(async () => paneIds[splitIndex++] ?? null);
+
+  await attachChild(fixture);
+  await attachChildById(fixture, "ses_child2");
+
+  let releaseAttach: ((attached: boolean) => void) | undefined;
+  const attachStarted = new Promise<void>((resolve) => {
+    fixture.attach.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolveAttach) => {
+          releaseAttach = resolveAttach;
+          resolve();
+        }),
+    );
+  });
+  let releaseResize: (() => void) | undefined;
+  const resizeStarted = new Promise<void>((resolve) => {
+    fixture.resizePane.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolveResize) => {
+          releaseResize = () => resolveResize(true);
+          resolve();
+        }),
+    );
+  });
+
+  await registerChild(fixture, "ses_child3");
+  const spawning = fixture.orchestrator.handleEvent(activityEvent("ses_child3"));
+  await attachStarted;
+  await fixture.orchestrator.handleEvent(idleEvent("ses_child3"));
+  releaseAttach?.(true);
+  await resizeStarted;
+
+  return {
+    releaseResize: () => releaseResize?.(),
     spawning,
   };
 }
@@ -612,6 +787,7 @@ describe("createPaneOrchestrator", () => {
       const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
 
       await fixture.orchestrator.handleEvent(statusEvent(CHILD_ID, "active"));
+      await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
       await fixture.orchestrator.handleEvent(deletedEvent(CHILD_ID));
       await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
       await fixture.orchestrator.handleEvent(deltaActivityEvent(CHILD_ID));
@@ -766,6 +942,8 @@ describe("createPaneOrchestrator", () => {
       const fixture = createFixture();
       const { created, resolveOwnership } = await holdOwnershipResolution(fixture);
 
+      await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+      await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
       await fixture.orchestrator.dispose();
       resolveOwnership(true);
       await created;
@@ -1433,52 +1611,45 @@ describe("createPaneOrchestrator", () => {
 
     it("does not log a scheduled close when the deferred idle transition fails", async () => {
       const fixture = createFixture();
-      const paneIds = ["pane-2", "pane-3", "pane-4"];
-      let splitIndex = 0;
-      fixture.splitPane.mockImplementation(async () => paneIds[splitIndex++] ?? null);
-
-      await attachChild(fixture);
-      await attachChildById(fixture, "ses_child2");
-
-      let releaseAttach: ((attached: boolean) => void) | undefined;
-      const attachStarted = new Promise<void>((resolve) => {
-        fixture.attach.mockImplementationOnce(
-          () =>
-            new Promise<boolean>((resolveAttach) => {
-              releaseAttach = resolveAttach;
-              resolve();
-            }),
-        );
-      });
-      let releaseResize: (() => void) | undefined;
-      const resizeStarted = new Promise<void>((resolve) => {
-        fixture.resizePane.mockImplementationOnce(
-          () =>
-            new Promise<boolean>((resolveResize) => {
-              releaseResize = () => resolveResize(true);
-              resolve();
-            }),
-        );
-      });
-
-      await registerChild(fixture, "ses_child3");
-      const spawning = fixture.orchestrator.handleEvent(activityEvent("ses_child3"));
-      await attachStarted;
-
-      await fixture.orchestrator.handleEvent(idleEvent("ses_child3"));
-      releaseAttach?.(true);
-      await resizeStarted;
+      const { releaseResize, spawning } = await startChildWhileLayoutIsBlocked(fixture);
 
       await fixture.orchestrator.handleEvent(idleEvent("ses_child3"));
       expect(fixture.registry.get("ses_child3")?.state).toBe("idle_pending");
 
-      releaseResize?.();
+      releaseResize();
       await spawning;
 
       expect(fixture.debug).not.toHaveBeenCalledWith(
         "Child session was idle during attach: close scheduled",
         { sessionId: "ses_child3", graceMs: 1000 },
       );
+    });
+
+    it("does not schedule the deferred idle close when active status arrives during layout", async () => {
+      const fixture = createFixture();
+      const { releaseResize, spawning } = await startChildWhileLayoutIsBlocked(fixture);
+
+      await fixture.orchestrator.handleEvent(statusEvent("ses_child3", "active"));
+      releaseResize();
+      await spawning;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(fixture.closePane).not.toHaveBeenCalledWith("pane-4");
+      expect(fixture.registry.get("ses_child3")?.state).toBe("attached");
+    });
+
+    it("does not restore a deferred idle close after idle then active status during layout", async () => {
+      const fixture = createFixture();
+      const { releaseResize, spawning } = await startChildWhileLayoutIsBlocked(fixture);
+
+      await fixture.orchestrator.handleEvent(idleEvent("ses_child3"));
+      await fixture.orchestrator.handleEvent(statusEvent("ses_child3", "active"));
+      releaseResize();
+      await spawning;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(fixture.closePane).not.toHaveBeenCalledWith("pane-4");
+      expect(fixture.registry.get("ses_child3")?.state).toBe("attached");
     });
 
     it("ignores a stale timer that fires after the session resumed", async () => {
