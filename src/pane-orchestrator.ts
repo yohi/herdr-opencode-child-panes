@@ -667,38 +667,17 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     logger.debug("Child session resumed from idle", { sessionId });
   }
 
-  async function handleWorkSignal(
-    sessionId: string | undefined,
+  async function handleRegisteredWorkSignal(
+    session: ChildSession,
     signalKind: WorkSignalKind,
   ): Promise<void> {
-    if (!sessionId) {
-      return;
-    }
-    const session = registry.get(sessionId);
-    if (!session) {
-      if (deletedBeforeRegistration.has(sessionId)) {
-        // The child was deleted before registration: its work is dead.
-        return;
-      }
-      if (signalKind === "active_status" && ownershipPending.has(sessionId)) {
-        idleDuringSpawn.delete(sessionId);
-      }
-      pendingSpawnRequests.add(sessionId);
-      diagnostics?.record("spawn.decision", "pending", childCorrelation(sessionId));
-      return;
-    }
-
+    const sessionId = session.sessionId;
     switch (session.state) {
       case "waiting_activity": {
         await enqueueSpawn(session, "initial");
         return;
       }
-      case "spawning": {
-        if (signalKind === "active_status") {
-          idleDuringSpawn.delete(sessionId);
-        }
-        return;
-      }
+      case "spawning":
       case "attached": {
         if (signalKind === "active_status") {
           idleDuringSpawn.delete(sessionId);
@@ -730,6 +709,29 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         return;
       }
     }
+  }
+
+  async function handleWorkSignal(
+    sessionId: string | undefined,
+    signalKind: WorkSignalKind,
+  ): Promise<void> {
+    if (!sessionId) {
+      return;
+    }
+    const session = registry.get(sessionId);
+    if (session) {
+      await handleRegisteredWorkSignal(session, signalKind);
+      return;
+    }
+    if (deletedBeforeRegistration.has(sessionId)) {
+      // The child was deleted before registration: its work is dead.
+      return;
+    }
+    if (signalKind === "active_status" && ownershipPending.has(sessionId)) {
+      idleDuringSpawn.delete(sessionId);
+    }
+    pendingSpawnRequests.add(sessionId);
+    diagnostics?.record("spawn.decision", "pending", childCorrelation(sessionId));
   }
 
   async function handleActivity(event: Event): Promise<void> {
