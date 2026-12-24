@@ -1614,6 +1614,52 @@ describe("createPaneOrchestrator", () => {
       );
     });
 
+    it("does not schedule the deferred idle close when active status arrives during layout", async () => {
+      const fixture = createFixture();
+      const paneIds = ["pane-2", "pane-3", "pane-4"];
+      let splitIndex = 0;
+      fixture.splitPane.mockImplementation(async () => paneIds[splitIndex++] ?? null);
+
+      await attachChild(fixture);
+      await attachChildById(fixture, "ses_child2");
+
+      let releaseAttach: ((attached: boolean) => void) | undefined;
+      const attachStarted = new Promise<void>((resolve) => {
+        fixture.attach.mockImplementationOnce(
+          () =>
+            new Promise<boolean>((resolveAttach) => {
+              releaseAttach = resolveAttach;
+              resolve();
+            }),
+        );
+      });
+      let releaseResize: (() => void) | undefined;
+      const resizeStarted = new Promise<void>((resolve) => {
+        fixture.resizePane.mockImplementationOnce(
+          () =>
+            new Promise<boolean>((resolveResize) => {
+              releaseResize = () => resolveResize(true);
+              resolve();
+            }),
+        );
+      });
+
+      await registerChild(fixture, "ses_child3");
+      const spawning = fixture.orchestrator.handleEvent(activityEvent("ses_child3"));
+      await attachStarted;
+      await fixture.orchestrator.handleEvent(idleEvent("ses_child3"));
+      releaseAttach?.(true);
+      await resizeStarted;
+
+      await fixture.orchestrator.handleEvent(statusEvent("ses_child3", "active"));
+      releaseResize?.();
+      await spawning;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(fixture.closePane).not.toHaveBeenCalledWith("pane-4");
+      expect(fixture.registry.get("ses_child3")?.state).toBe("attached");
+    });
+
     it("ignores a stale timer that fires after the session resumed", async () => {
       // The registry forgets the handle but never really cancels the timer,
       // simulating a stale fire after a resume.

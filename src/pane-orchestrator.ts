@@ -700,6 +700,9 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
         return;
       }
       case "attached": {
+        if (signalKind === "active_status") {
+          idleDuringSpawn.delete(sessionId);
+        }
         return;
       }
       case "idle_pending": {
