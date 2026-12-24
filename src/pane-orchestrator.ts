@@ -819,8 +819,11 @@ export function createPaneOrchestrator(options: CreatePaneOrchestratorOptions): 
     const session = registry.get(sessionId);
     if (!session) {
       // A settled execution can arrive before the asynchronous ownership read.
-      // Clear only a previously recorded activity demand, not unknown identity.
-      if (pendingSpawnRequests.delete(sessionId)) {
+      // Keep a known in-flight child's demand so registration can attach its
+      // completed session, then close the pane through the normal idle path.
+      if (ownershipPending.has(sessionId) && pendingSpawnRequests.has(sessionId)) {
+        idleDuringSpawn.add(sessionId);
+      } else if (pendingSpawnRequests.delete(sessionId)) {
         diagnostics?.record("spawn.decision", "pending-cancelled", childCorrelation(sessionId));
       }
       return;

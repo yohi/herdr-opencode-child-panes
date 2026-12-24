@@ -362,6 +362,28 @@ describe("runtime lifecycle diagnostics", () => {
 });
 
 describe("runtime diagnostic correlation", () => {
+  it("keeps a pending activity request when idle arrives before ownership registration completes", async () => {
+    const fixture = createFixture();
+    let resolveOwnership: ((owned: boolean) => void) | undefined;
+    fixture.isOwnedChild.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveOwnership = resolve;
+        }),
+    );
+
+    const registration = fixture.orchestrator.handleEvent(createdEvent(CHILD_ID, PARENT_ID));
+    await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
+    await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
+    resolveOwnership?.(true);
+    await registration;
+
+    expect(fixture.splitPane).toHaveBeenCalledTimes(1);
+    expect(fixture.attach).toHaveBeenCalledWith(expect.objectContaining({ sessionId: CHILD_ID }));
+    expect(fixture.registry.get(CHILD_ID)?.state).toBe("idle_pending");
+    await fixture.orchestrator.dispose();
+  });
+
   it("correlates activity-before-registration through split and attach without session identifiers", async () => {
     const records: Array<{
       event: string;
