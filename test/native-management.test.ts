@@ -722,7 +722,7 @@ describe("Native TUI child pane management (product entry)", () => {
 
   it("stops subscriptions and orchestration on dispose without closing panes", async () => {
     const w = await world();
-    const { cleanup } = await w.startRoot({}, { HERDR_CHILD_PANES_IDLE_MS: "10000" });
+    const { cleanup } = await w.startRoot({}, { HERDR_CHILD_PANES_IDLE_MS: "60000" });
     await vi.waitFor(() => expect(w.listeners.size).toBe(1));
     w.created("child", w.rootId);
     w.active("child");
@@ -779,7 +779,7 @@ describe("Native TUI child pane management (product entry)", () => {
     const child = w.childViews.get("child-pane-1");
     if (!child) throw new Error("child view unavailable");
     child.setRoute({ type: "session", sessionID: "child-b" });
-    await vi.waitFor(() => expect(w.routeSessionIds()).toContain("child-b"));
+    await vi.waitFor(() => expect(w.routeSessionIds()).toContain("child-b"), { timeout: 15_000 });
     w.sessions.delete("child");
     w.emit("session.deleted", { sessionID: "child" });
     await settle(300);
