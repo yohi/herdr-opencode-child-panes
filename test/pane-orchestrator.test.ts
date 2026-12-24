@@ -386,6 +386,15 @@ describe("runtime diagnostic correlation", () => {
     return { registration, resolveOwnership };
   }
 
+  function activeExecutionEvent(): Event {
+    const event = normalizeV2Event({
+      type: "session.execution.started",
+      data: { sessionID: CHILD_ID },
+    });
+    if (!event) throw new Error("Execution start was not normalized");
+    return event;
+  }
+
   it("keeps a pending activity request when idle arrives before ownership registration completes", async () => {
     const fixture = createFixture();
     const { registration, resolveOwnership } = startDelayedRegistration(fixture);
@@ -405,13 +414,7 @@ describe("runtime diagnostic correlation", () => {
     const { registration, resolveOwnership } = startDelayedRegistration(fixture);
     await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
     await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
-    const active = normalizeV2Event({
-      type: "session.execution.started",
-      data: { sessionID: CHILD_ID },
-    });
-    expect(active).toBeDefined();
-    if (!active) throw new Error("Execution start was not normalized");
-    await fixture.orchestrator.handleEvent(active);
+    await fixture.orchestrator.handleEvent(activeExecutionEvent());
     resolveOwnership(true);
     await registration;
     await vi.advanceTimersByTimeAsync(1000);
@@ -427,13 +430,7 @@ describe("runtime diagnostic correlation", () => {
     const { registration, resolveOwnership } = startDelayedRegistration(fixture);
     await fixture.orchestrator.handleEvent(activityEvent(CHILD_ID));
     await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
-    const active = normalizeV2Event({
-      type: "session.execution.started",
-      data: { sessionID: CHILD_ID },
-    });
-    expect(active).toBeDefined();
-    if (!active) throw new Error("Execution start was not normalized");
-    await fixture.orchestrator.handleEvent(active);
+    await fixture.orchestrator.handleEvent(activeExecutionEvent());
     await fixture.orchestrator.handleEvent(idleEvent(CHILD_ID));
     resolveOwnership(true);
     await registration;
