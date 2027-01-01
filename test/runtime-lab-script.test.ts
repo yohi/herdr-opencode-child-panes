@@ -191,37 +191,48 @@ if [ "$1" = "exec" ]; then
     *" herdr pane run "*)
       printf 'run\\n' >> "${rootRuns}"
       request_id=
+      expected_version=
       in_pane_command=false
       for arg in "$@"; do
         if [ "$arg" = "run" ]; then
           in_pane_command=true
         elif [ "$in_pane_command" = true ]; then
           case "$arg" in
-            HERDR_RUNTIME_PREFLIGHT_ID=*)
+            *HERDR_RUNTIME_PREFLIGHT_ID=*)
               request_id=\${arg#HERDR_RUNTIME_PREFLIGHT_ID=}
               request_id=\${request_id%% *}
+              ;;
+          esac
+          case "$arg" in
+            *HERDR_RUNTIME_EXPECTED_HERDR_VERSION=*)
+              expected_version=\${arg#*HERDR_RUNTIME_EXPECTED_HERDR_VERSION=}
+              expected_version=\${expected_version%% *}
               ;;
           esac
         fi
       done
       if [ "${scenario}" = delayed-ready ]; then
         (
-          sleep 0.25
+          while [ ! -e "${polls}.first" ]; do sleep 0.01; done
           env -i PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
             HERDR_SOCKET_PATH=/tmp/herdr.sock ISSUE68_RUN_ID=delayed-ready \\
-            HERDR_RUNTIME_EXPECTED_HERDR_VERSION=0.9.5 \\
+            HERDR_RUNTIME_EXPECTED_HERDR_VERSION="$expected_version" \\
             HERDR_RUNTIME_PREFLIGHT_ID="$request_id" sh "${rootShell}"
         ) >/dev/null 2>&1 &
       elif [ "${scenario}" = blocked ]; then
         env -i PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
           HERDR_SOCKET_PATH=/tmp/herdr.sock ISSUE68_RUN_ID=blocked \\
-          HERDR_RUNTIME_EXPECTED_HERDR_VERSION=0.9.5 \\
+          HERDR_RUNTIME_EXPECTED_HERDR_VERSION="$expected_version" \\
           HERDR_RUNTIME_PREFLIGHT_ID="$request_id" sh "${rootShell}" >/dev/null 2>&1 || true
       fi
       exit 0
       ;;
     *" cat /evidence/preflight.json "*)
       printf 'poll\\n' >> "${polls}"
+      if [ ! -e "${polls}.first" ]; then
+        : > "${polls}.first"
+        exit 0
+      fi
       cat "${preflight}"
       exit $?
       ;;
@@ -252,9 +263,12 @@ exit 2
       HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC: "1",
     },
   });
-  const startupEvidence = await import("node:fs/promises").then(({ readFile }) =>
-    readFile(join(evidence, `root-startup-root-preflight-${scenario}.log`), "utf8"),
+  const { readdir, readFile } = await import("node:fs/promises");
+  const evidenceName = (await readdir(evidence)).find((name) =>
+    name.startsWith(`root-startup-root-preflight-${scenario}-`),
   );
+  if (!evidenceName) throw new Error("Root startup evidence was not written.");
+  const startupEvidence = await readFile(join(evidence, evidenceName), "utf8");
   const countLines = async (path: string) =>
     import("node:fs/promises").then(({ readFile }) =>
       readFile(path, "utf8").then(
@@ -371,7 +385,7 @@ exit 2
     }
   });
 
-  it("bounds Root startup readiness and preserves server-not-ready evidence", async () => {
+  it("preserves a separate startup record and allows retry after server readiness timeout", async () => {
     const temporary = await temporaryDirectory();
     const bin = join(temporary, "bin");
     const evidence = join(temporary, "evidence");
@@ -391,25 +405,81 @@ exit 2
     );
     chmodSync(fakeDocker, 0o700);
 
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HERDR_RUNTIME_LAB_ID: "not-ready-test",
+      HERDR_RUNTIME_EVIDENCE_ROOT: evidence,
+      HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC: "1",
+    };
+    const runRoot = () =>
+      spawnSync("bash", ["scripts/runtime-lab.sh", "root"], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env,
+      });
+    const first = runRoot();
+    const second = runRoot();
+    const { readdir, readFile } = await import("node:fs/promises");
+    const evidenceNames = (await readdir(evidence)).filter((name) =>
+      name.startsWith("root-startup-not-ready-test-"),
+    );
+    const startupEvidence = await Promise.all(
+      evidenceNames.map((name) => readFile(join(evidence, name), "utf8")),
+    );
+
+    expect(first.status).not.toBe(0);
+    expect(`${first.stdout}\n${first.stderr}`).toContain("server readiness");
+    expect(second.status).not.toBe(0);
+    expect(`${second.stdout}\n${second.stderr}`).toContain("server readiness");
+    expect(evidenceNames).toHaveLength(2);
+    expect(startupEvidence.every((record) => record.includes("server_not_running"))).toBe(true);
+    expect(startupEvidence.every((record) => record.includes("readiness=timeout"))).toBe(true);
+  });
+
+  it("does not retry when a previous accepted Root helper timed out without terminal evidence", async () => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const evidence = join(temporary, "evidence");
+    const dockerCalled = join(temporary, "docker-called");
+    await import("node:fs/promises").then(({ mkdir }) =>
+      Promise.all([mkdir(bin), mkdir(evidence)]),
+    );
+    await writeFile(
+      join(evidence, "root-startup-uncertain-root-old-attempt.log"),
+      "root_helper_input=accepted\nroot_helper_preflight=timeout\n",
+    );
+    await writeFile(
+      join(bin, "docker"),
+      `#!/bin/sh
+: > "${dockerCalled}"
+exit 2
+`,
+    );
+    chmodSync(join(bin, "docker"), 0o700);
+
     const result = spawnSync("bash", ["scripts/runtime-lab.sh", "root"], {
       cwd: process.cwd(),
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH ?? ""}`,
-        HERDR_RUNTIME_LAB_ID: "not-ready-test",
+        HERDR_RUNTIME_LAB_ID: "uncertain-root",
         HERDR_RUNTIME_EVIDENCE_ROOT: evidence,
-        HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC: "1",
       },
     });
+    const dockerWasCalled = await import("node:fs/promises").then(({ access }) =>
+      access(dockerCalled).then(
+        () => true,
+        () => false,
+      ),
+    );
 
     expect(result.status).not.toBe(0);
-    expect(`${result.stdout}\n${result.stderr}`).toContain("server readiness");
-    const startupEvidence = await import("node:fs/promises").then(({ readFile }) =>
-      readFile(join(evidence, "root-startup-not-ready-test.log"), "utf8"),
+    expect(`${result.stdout}\n${result.stderr}`).toContain(
+      "previous Root helper may still be active",
     );
-    expect(startupEvidence).toContain("server_not_running");
-    expect(startupEvidence).toContain("readiness=timeout");
+    expect(dockerWasCalled).toBe(false);
   });
 
   it("rejects a Root helper that records blocked even when herdr pane run exits successfully", async () => {
@@ -417,7 +487,9 @@ exit 2
     const bin = join(temporary, "bin");
     const evidence = join(temporary, "evidence");
     const rootStarted = join(temporary, "root-helper-started");
+    const rootFailedOnce = join(temporary, "root-helper-first-failure");
     const rootRequestId = join(temporary, "root-request-id");
+    const rootExpectedVersion = join(temporary, "root-expected-version");
     const fakeDocker = join(bin, "docker");
     await import("node:fs/promises").then(({ mkdir }) =>
       Promise.all([mkdir(bin), mkdir(evidence)]),
@@ -431,6 +503,10 @@ case " $* " in
     exit 0
     ;;
     *" herdr pane run "*)
+      if [ ! -e "${rootFailedOnce}" ]; then
+        : > "${rootFailedOnce}"
+        exit 23
+      fi
       : > "${rootStarted}"
       request_id=
       in_pane_command=false
@@ -439,14 +515,21 @@ case " $* " in
           in_pane_command=true
         elif [ "$in_pane_command" = true ]; then
           case "$arg" in
-            HERDR_RUNTIME_PREFLIGHT_ID=*)
+            *HERDR_RUNTIME_PREFLIGHT_ID=*)
               request_id=\${arg#HERDR_RUNTIME_PREFLIGHT_ID=}
               request_id=\${request_id%% *}
+              ;;
+          esac
+          case "$arg" in
+            *HERDR_RUNTIME_EXPECTED_HERDR_VERSION=*)
+              expected_version=\${arg#*HERDR_RUNTIME_EXPECTED_HERDR_VERSION=}
+              expected_version=\${expected_version%% *}
               ;;
           esac
         fi
       done
       printf '%s' "$request_id" > "${rootRequestId}"
+      printf '%s' "$expected_version" > "${rootExpectedVersion}"
       exit 0
       ;;
     *" cat /evidence/preflight.json "*)
@@ -460,18 +543,23 @@ exit 2
     );
     chmodSync(fakeDocker, 0o700);
 
-    const result = spawnSync("bash", ["scripts/runtime-lab.sh", "root"], {
-      cwd: process.cwd(),
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH ?? ""}`,
-        HERDR_RUNTIME_LAB_ID: "blocked-root-test",
-        HERDR_RUNTIME_EVIDENCE_ROOT: evidence,
-        HERDR_RUNTIME_EXPECTED_HERDR_VERSION: "0.9.5",
-      },
-    });
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HERDR_RUNTIME_LAB_ID: "blocked-root-test",
+      HERDR_RUNTIME_EVIDENCE_ROOT: evidence,
+      HERDR_RUNTIME_EXPECTED_HERDR_VERSION: "0.9.5",
+    };
+    const runRoot = () =>
+      spawnSync("bash", ["scripts/runtime-lab.sh", "root"], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env,
+      });
+    const first = runRoot();
+    const result = runRoot();
 
+    expect(first.status).toBe(23);
     expect(result.status).not.toBe(0);
     expect(`${result.stdout}\n${result.stderr}`).toContain("explicitly blocked");
     expect(
@@ -482,10 +570,28 @@ exit 2
         ),
       ),
     ).toBe(true);
-    const startupEvidence = await import("node:fs/promises").then(({ readFile }) =>
-      readFile(join(evidence, "root-startup-blocked-root-test.log"), "utf8"),
+    const startupEvidenceNames = (
+      await import("node:fs/promises").then(({ readdir }) => readdir(evidence))
+    ).filter((name) => name.startsWith("root-startup-blocked-root-test-"));
+    expect(startupEvidenceNames).toHaveLength(2);
+    if (startupEvidenceNames.length !== 2)
+      throw new Error("Root startup evidence was not written.");
+    const startupEvidence = await Promise.all(
+      startupEvidenceNames.map((name) =>
+        import("node:fs/promises").then(({ readFile }) => readFile(join(evidence, name), "utf8")),
+      ),
     );
-    expect(startupEvidence).toContain("root_helper_preflight=blocked");
+    expect(startupEvidence.some((record) => record.includes("root_helper_preflight=blocked"))).toBe(
+      true,
+    );
+    expect(
+      startupEvidence.some((record) => record.includes("root_helper_input=not-confirmed")),
+    ).toBe(true);
+    expect(
+      await import("node:fs/promises").then(({ readFile }) =>
+        readFile(rootExpectedVersion, "utf8"),
+      ),
+    ).toBe("0.9.5");
   });
 
   it("waits for this Root attempt's delayed ready record and ignores stale ready evidence", async () => {
@@ -557,7 +663,7 @@ exit 2
     );
     expect(labScript).toContain("root) start_root ;;");
     expect(labScript).toContain(
-      '"HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id /opt/herdr-issue68-runtime-lab/root-shell.sh"',
+      '"HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id HERDR_RUNTIME_EXPECTED_HERDR_VERSION=$EXPECTED_HERDR_VERSION /opt/herdr-issue68-runtime-lab/root-shell.sh"',
     );
     expect(labScript).toContain(
       '--env "HERDR_RUNTIME_EXPECTED_HERDR_VERSION=$EXPECTED_HERDR_VERSION"',

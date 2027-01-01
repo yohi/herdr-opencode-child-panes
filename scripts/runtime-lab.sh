@@ -251,7 +251,7 @@ attach_lab() {
 
 start_root() {
   local container id socket snapshot pane_id evidence_file attempt deadline rc
-  local preflight_id preflight_status preflight_records
+  local preflight_id preflight_status preflight_records previous_evidence lock_dir
   container=$(lab_container)
   id=$LAB_ID
   socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
@@ -260,12 +260,30 @@ start_root() {
     echo "HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC must be an integer from 1 to 120." >&2
     return 2
   fi
-  evidence_file="$EVIDENCE_ROOT/root-startup-$id.log"
+  preflight_id="${id}-$$-${RANDOM}-${RANDOM}"
+  evidence_file="$EVIDENCE_ROOT/root-startup-$preflight_id.log"
+  lock_dir="$EVIDENCE_ROOT/root-startup-$id.lock"
+  mkdir -p "$EVIDENCE_ROOT"
+  if ! mkdir "$lock_dir" 2>/dev/null; then
+    echo "A Root startup attempt is already active or has uncertain completion; inspect its evidence before retrying: $lock_dir" >&2
+    return 1
+  fi
+  for previous_evidence in \
+    "$EVIDENCE_ROOT/root-startup-$id.log" \
+    "$EVIDENCE_ROOT/root-startup-$id-"*.log; do
+    [[ -f "$previous_evidence" ]] || continue
+    if grep -Fqx 'root_helper_input=accepted' "$previous_evidence" &&
+      ! grep -Fqx 'root_helper_preflight=blocked' "$previous_evidence"; then
+      rmdir "$lock_dir"
+      echo "A previous Root helper may still be active or was already started; inspect its evidence before retrying: $previous_evidence" >&2
+      return 1
+    fi
+  done
   if [[ -e "$evidence_file" || -L "$evidence_file" ]]; then
+    rmdir "$lock_dir"
     echo "Root startup evidence already exists; refusing to overwrite: $evidence_file" >&2
     return 1
   fi
-  mkdir -p "$EVIDENCE_ROOT"
   {
     printf 'lab_id=%s\nexpected_herdr_version=%s\nexpected_socket=%s\nreadiness_timeout_sec=%s\n' \
       "$id" "$EXPECTED_HERDR_VERSION" "$socket" "$SERVER_READY_TIMEOUT_SEC"
@@ -307,6 +325,7 @@ start_root() {
         'for f in /home/issue68-lab/.config/herdr/sessions/*/herdr-server.log /home/issue68-lab/.config/herdr/sessions/*/herdr-client.log; do [ -f "$f" ] && { echo --- "$f"; tail -c 16000 "$f"; }; done' \
         || true
     } >>"$evidence_file" 2>&1
+    rmdir "$lock_dir"
     echo "Herdr server readiness deadline expired; evidence: $evidence_file" >&2
     return 1
   fi
@@ -328,16 +347,16 @@ if (
 print(panes[0]["pane_id"])
 ')
   printf 'root_pane_id=%s\nroot_helper=starting\n' "$pane_id" >>"$evidence_file"
-  preflight_id="${id}-$$-${RANDOM}-${RANDOM}"
   deadline=$(($(microseconds_now) + SERVER_READY_TIMEOUT_SEC * 1000000))
   if docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
     herdr pane run "$pane_id" \
-    "HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id /opt/herdr-issue68-runtime-lab/root-shell.sh" \
+    "HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id HERDR_RUNTIME_EXPECTED_HERDR_VERSION=$EXPECTED_HERDR_VERSION /opt/herdr-issue68-runtime-lab/root-shell.sh" \
     >>"$evidence_file" 2>&1; then
     printf 'root_helper_input=accepted\n' >>"$evidence_file"
   else
     rc=$?
     printf 'root_helper_input=not-confirmed exit=%s\n' "$rc" >>"$evidence_file"
+    rmdir "$lock_dir"
     return "$rc"
   fi
   attempt=0
@@ -385,6 +404,7 @@ else:
   printf 'root_helper_preflight=%s\nroot_helper_preflight_id=%s\n' \
     "$preflight_status" "$preflight_id" >>"$evidence_file"
   if [[ "$preflight_status" == blocked ]]; then
+    rmdir "$lock_dir"
     echo "Root helper explicitly blocked preflight; evidence: $evidence_file" >&2
     return 1
   fi
