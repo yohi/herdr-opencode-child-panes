@@ -95,15 +95,14 @@ A child pane is closed after it has been idle for `HERDR_CHILD_PANES_IDLE_MS` mi
 - When the grace period expires, a successful guarded close makes the session `reopenable`. The OpenCode child session is not deleted or interrupted. After confirmed attach or close, bounded rebalancing is attempted only for a proven managed right-column layout (B05); unknown or foreign panes and unproven geometry skip resize.
 - The timer lives in memory. If OpenCode restarts, pending timers are lost. Already-attached panes remain open until the session is deleted or becomes idle again.
 
-## OpenCode 2.5.1 candidate branch and bounded acceptance
+## OpenCode 2.5.1 policy and bounded acceptance
 
-The Issue #68 candidate branch marks the fixed `candidate-a-local-service-2.5.1`
-profile `VERIFIED` / `APPROVED`, with `defaultEnabled: false`. This state is
-branch-local: it is not the `master` or published-package policy, and the Human
-Owner's final adoption decision is pending. Explicit profile and feature
-selection plus fresh authentication to the registered local service are
-required. Existing ownership, authority, target-identity, replay, executable
-attestation, guarded rollback, and close checks are unchanged.
+The fixed `candidate-a-local-service-2.5.1` profile is `VERIFIED` / `APPROVED`
+for OpenCode `2.5.1`, Herdr `0.9.4` and `0.9.5`, and Protocol `22`, with
+`defaultEnabled: false`. Explicit feature opt-in and
+fresh authentication to the registered local service remain required. Existing
+ownership, authority, target-identity, replay, executable attestation, guarded
+rollback, and close checks are unchanged.
 
 The ordinary product `./tui` entry performs automatic Idle Close for this
 approved profile after `HERDR_CHILD_PANES_IDLE_MS`. The separate `src/lab-tui.ts`
@@ -117,17 +116,22 @@ mode; `start` inspects that label and refuses missing, unknown, uninspectable,
 or mismatched identities before running a container. This label identifies only
 the entry mode, not the artifact SHA-256 or Runtime Build Identity.
 
-The single isolated MAX=1 evaluation for this candidate is **PARTIAL**:
+The single isolated MAX=1 evaluation for this candidate is **PARTIAL** and its
+observations are scoped to the identified evaluation artifact below. The smoke
+CLI's nonzero `agent_prompt_stalled` result is a stall heuristic; independently
+preserved Child A completion and lifecycle evidence exist despite that result.
+It does not establish MAX=2, multiple Child behavior, or packaged-product host
+acceptance:
 
 | Acceptance item | Result |
 | --- | --- |
 | Product `./tui` artifact / loaded identity | The Lab build context used the ordinary `./tui` entry; runtime diagnostics recorded `sha256:707c571b84cddd82cc9ec1a30775252f38e419f1c910804bbe5d054b85f5d863`. The worktree's `dist/tui.js` SHA-256 was `d57891afe172eb1dc223e11709e347023d0b36db3d737884ffb939805588c569`. |
 | Activation, registered-service authentication, and ownership | PASS in the isolated trial; diagnostics recorded the approved activation, matching versions, credential-present category, authenticated result, and valid ownership. No credential value was read. |
 | Child A attach, heartbeat, completion, normal Idle Close, and capacity release | PASS in the preserved instance diagnostics: attach/completion evidence, 10 active heartbeat records, correlated `idle-close-confirmed`, `capacity-released`, and `idle-reopenable`. |
-| `agent_prompt_stalled` boundary | The Root `herdr agent prompt ... --wait` operation returned `agent_prompt_stalled`; no retry was made. Child A lifecycle evidence exists despite that CLI result. |
+| `agent_prompt_stalled` boundary | The smoke CLI returned nonzero `agent_prompt_stalled` while waiting for the Root `herdr agent prompt ... --wait` operation; no retry was made. This heuristic did not negate separately preserved Child A completion and lifecycle evidence. |
 | Child B request / registration / attach | UNKNOWN / not passed. Later attempts were recorded as `idle-before-registration`; there is no Child B registration or attach-success record. |
 | Root and unrelated-Pane preservation | UNKNOWN. The initial Root preflight reported a pane present, but no complete before/after Root/Pane snapshot was preserved. |
-| MAX=2 and real-host formal acceptance | NOT_RUN. |
+| MAX=2, multiple Child behavior, and packaged-product host acceptance | NOT_RUN / unverified. |
 
 The runtime identity is computed from the loaded JavaScript artifact tree; it
 ties the observations to this evaluation artifact, not to any `master` or

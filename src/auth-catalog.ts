@@ -7,7 +7,7 @@ export interface AuthPolicy {
   readonly verification: VerificationStatus;
   readonly adoption: AdoptionStatus;
   readonly opencodeVersion: string;
-  readonly herdrVersion: string;
+  readonly herdrVersions: readonly string[];
   readonly protocolVersion: number;
   readonly credentialRequired: boolean;
   readonly defaultEnabled?: boolean;
@@ -15,8 +15,6 @@ export interface AuthPolicy {
   readonly limitedUse?: boolean;
   readonly evidence: string;
 }
-
-type UnapprovedCandidateVersion = "2.4.2";
 
 export type AuthActivation =
   | { readonly kind: "approved" }
@@ -30,6 +28,20 @@ export type AuthActivation =
         | "limited-use-not-selected"
         | "unapproved-profile";
     };
+
+/** Strict exact-match version compatibility used by both automatic selection and explicit verification. */
+export function matchesAuthPolicyVersions(
+  policy: AuthPolicy,
+  opencodeVersion: string,
+  herdrVersion: string,
+  protocolVersion: number,
+): boolean {
+  return (
+    policy.opencodeVersion === opencodeVersion &&
+    policy.herdrVersions.includes(herdrVersion) &&
+    policy.protocolVersion === protocolVersion
+  );
+}
 
 /** Resolves only fixed catalog policy; environment values are selections, never trust claims. */
 export function resolveAuthActivation(
@@ -83,9 +95,12 @@ export function resolveAuthProfile(observation: AuthObservation): string | undef
   const matches = Object.entries(policies).filter(([, policy]) => {
     if (policy.verification !== "VERIFIED" || policy.adoption !== "APPROVED") return false;
     if (
-      server.version !== policy.opencodeVersion ||
-      observation.herdrVersion !== policy.herdrVersion ||
-      observation.protocolVersion !== policy.protocolVersion
+      !matchesAuthPolicyVersions(
+        policy,
+        server.version,
+        observation.herdrVersion,
+        observation.protocolVersion,
+      )
     )
       return false;
     return policy.credentialRequired
@@ -97,7 +112,8 @@ export function resolveAuthProfile(observation: AuthObservation): string | undef
 }
 
 function unapprovedCandidatePolicy(
-  opencodeVersion: UnapprovedCandidateVersion,
+  opencodeVersion: string,
+  herdrVersions: readonly string[],
   evidence: string,
   limitedUse = false,
 ): AuthPolicy {
@@ -105,7 +121,7 @@ function unapprovedCandidatePolicy(
     verification: "UNVERIFIED",
     adoption: "NOT_APPROVED",
     opencodeVersion,
-    herdrVersion: "0.9.4",
+    herdrVersions: Object.freeze([...herdrVersions]),
     protocolVersion: 22,
     credentialRequired: true,
     defaultEnabled: false,
@@ -120,7 +136,7 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
     verification: "VERIFIED",
     adoption: "APPROVED",
     opencodeVersion: "2.3.2",
-    herdrVersion: "0.9.4",
+    herdrVersions: Object.freeze(["0.9.4"]),
     protocolVersion: 22,
     credentialRequired: true,
     defaultEnabled: false,
@@ -128,13 +144,14 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
   }),
   "candidate-a-local-service-2.4.2": unapprovedCandidatePolicy(
     "2.4.2",
+    ["0.9.4"],
     "2.4.2-host-child-flow-not-run",
   ),
   "candidate-a-local-service-2.5.1": Object.freeze({
     verification: "VERIFIED",
     adoption: "APPROVED",
     opencodeVersion: "2.5.1",
-    herdrVersion: "0.9.4",
+    herdrVersions: Object.freeze(["0.9.4", "0.9.5"]),
     protocolVersion: 22,
     credentialRequired: true,
     defaultEnabled: false,
@@ -144,7 +161,7 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
     verification: "REJECTED",
     adoption: "NOT_APPROVED",
     opencodeVersion: "2.3.2",
-    herdrVersion: "0.9.4",
+    herdrVersions: Object.freeze(["0.9.4"]),
     protocolVersion: 22,
     credentialRequired: true,
     evidence: "task-0-p02-p06-candidate-only",
@@ -153,7 +170,7 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
     verification: "REJECTED",
     adoption: "NOT_APPROVED",
     opencodeVersion: "2.3.2",
-    herdrVersion: "0.9.4",
+    herdrVersions: Object.freeze(["0.9.4"]),
     protocolVersion: 22,
     credentialRequired: true,
     evidence: "task-0-p02-argv-exposure",
@@ -162,7 +179,7 @@ const policies: Readonly<Record<string, AuthPolicy>> = Object.freeze({
     verification: "UNVERIFIED",
     adoption: "NOT_APPROVED",
     opencodeVersion: "2.3.2",
-    herdrVersion: "0.9.4",
+    herdrVersions: Object.freeze(["0.9.4"]),
     protocolVersion: 22,
     credentialRequired: false,
     evidence: "task-0-unauthenticated-not-run",

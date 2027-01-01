@@ -48,7 +48,7 @@ describe("product authentication profiles", () => {
       verification: "VERIFIED",
       adoption: "APPROVED",
       opencodeVersion: "2.5.1",
-      herdrVersion: "0.9.4",
+      herdrVersions: ["0.9.4", "0.9.5"],
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
@@ -61,15 +61,43 @@ describe("product authentication profiles", () => {
       ).allowed,
     ).toBe(true);
     expect(
+      auth.checkAuthProfile("candidate-a-local-service-2.5.1", candidateServer, {
+        ...candidateObservation,
+        herdrVersion: "0.9.5",
+      }).allowed,
+    ).toBe(true);
+    expect(
       auth.checkAuthProfile("socket-password", candidateServer, candidateObservation, {
         limitedUseOptIn: true,
       }).allowed,
     ).toBe(false);
   });
 
+  it("rejects an unsupported OpenCode version when expected and observed versions agree", () => {
+    const unsupportedServer = {
+      pid: 42,
+      version: "9.9.9",
+      canonicalUrl: "http://127.0.0.1:3000/",
+    };
+    const unsupportedObservation = {
+      server: unsupportedServer,
+      herdrVersion: "0.9.4",
+      protocolVersion: 22,
+      credential: "present" as const,
+      authentication: "authenticated" as const,
+    };
+    expect(
+      auth.checkAuthProfile(
+        "candidate-a-local-service-2.5.1",
+        unsupportedServer,
+        unsupportedObservation,
+      ),
+    ).toEqual({ allowed: false, reason: "version-mismatch" });
+  });
+
   it.each([
     ["OpenCode version", { server: { ...server, version: "2.5.2" } }],
-    ["Herdr version", { herdrVersion: "0.9.5" }],
+    ["unknown Herdr version", { herdrVersion: "0.9.6" }],
     ["protocol", { protocolVersion: 23 }],
     ["credential", { credential: "missing" as const }],
     ["unknown credential", { credential: "unknown" as const }],

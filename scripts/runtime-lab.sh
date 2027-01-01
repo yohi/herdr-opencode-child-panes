@@ -23,6 +23,23 @@ esac
 BUILD_DIR=${HERDR_RUNTIME_BUILD_DIR:-$DEFAULT_BUILD_DIR}
 LAB_ROOT=${HERDR_RUNTIME_LAB_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/runtime-labs}
 EVIDENCE_ROOT=${HERDR_RUNTIME_EVIDENCE_ROOT:-/tmp/opencode/herdr-issue68-lifecycle/evidence}
+SERVER_READY_TIMEOUT_SEC=${HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC:-30}
+
+if [[ ${HERDR_RUNTIME_EXPECTED_HERDR_VERSION+x} ]]; then
+  EXPECTED_HERDR_VERSION=$HERDR_RUNTIME_EXPECTED_HERDR_VERSION
+else
+  EXPECTED_HERDR_VERSION=0.9.4
+fi
+
+validate_expected_herdr_version() {
+  case "$EXPECTED_HERDR_VERSION" in
+    0.9.4|0.9.5) ;;
+    *)
+      echo "HERDR_RUNTIME_EXPECTED_HERDR_VERSION must be exactly 0.9.4 or 0.9.5." >&2
+      return 2
+      ;;
+  esac
+}
 
 usage() {
   cat <<'EOF'
@@ -102,8 +119,8 @@ preflight() {
     echo "Lab container name already exists; inspect or clean only this Lab: $container" >&2
     return 1
   fi
-  printf 'preflight=ready\nbase_image=%s\nbuild_dir=%s\nentry_mode=%s\n' \
-    "$BASE_IMAGE" "$BUILD_DIR" "$ENTRY_MODE"
+  printf 'preflight=ready\nbase_image=%s\nbuild_dir=%s\nentry_mode=%s\nexpected_herdr_version=%s\n' \
+    "$BASE_IMAGE" "$BUILD_DIR" "$ENTRY_MODE" "$EXPECTED_HERDR_VERSION"
 }
 
 build_lab() {
@@ -199,6 +216,7 @@ start_lab() {
     --env XDG_CACHE_HOME=/home/issue68-lab/.cache \
     --env XDG_STATE_HOME=/home/issue68-lab/.local/state \
     --env HERDR_CONFIG_PATH=/home/issue68-lab/.config/herdr/config.toml \
+    --env "HERDR_RUNTIME_EXPECTED_HERDR_VERSION=$EXPECTED_HERDR_VERSION" \
     --env HERDR_CHILD_PANES=true \
     --env HERDR_CHILD_PANES_DEBUG=true \
     --env HERDR_RUNTIME_LAB_ID="$id" \
@@ -219,18 +237,73 @@ start_lab() {
 }
 
 attach_lab() {
-  local container id
-  container=$(lab_container)
-  id=$LAB_ID
-  docker exec -it "$container" herdr --session "issue68-$id"
-}
-
-start_root() {
-  local container id socket snapshot pane_id
+  local container id socket
   container=$(lab_container)
   id=$LAB_ID
   socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
-  snapshot=$(docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" herdr api snapshot)
+  docker exec -it --env "HERDR_SOCKET_PATH=$socket" "$container" herdr --session "issue68-$id"
+}
+
+start_root() {
+  local container id socket snapshot pane_id evidence_file attempt deadline rc
+  container=$(lab_container)
+  id=$LAB_ID
+  socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
+  if [[ ! "$SERVER_READY_TIMEOUT_SEC" =~ ^[1-9][0-9]{0,2}$ ]] ||
+    (( SERVER_READY_TIMEOUT_SEC > 120 )); then
+    echo "HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC must be an integer from 1 to 120." >&2
+    return 2
+  fi
+  evidence_file="$EVIDENCE_ROOT/root-startup-$id.log"
+  if [[ -e "$evidence_file" || -L "$evidence_file" ]]; then
+    echo "Root startup evidence already exists; refusing to overwrite: $evidence_file" >&2
+    return 1
+  fi
+  mkdir -p "$EVIDENCE_ROOT"
+  {
+    printf 'lab_id=%s\nexpected_herdr_version=%s\nexpected_socket=%s\nreadiness_timeout_sec=%s\n' \
+      "$id" "$EXPECTED_HERDR_VERSION" "$socket" "$SERVER_READY_TIMEOUT_SEC"
+    printf 'readiness_api=herdr api snapshot\n'
+  } >"$evidence_file"
+  deadline=$((SECONDS + SERVER_READY_TIMEOUT_SEC))
+  attempt=0
+  snapshot=
+  while (( attempt == 0 || SECONDS < deadline )); do
+    attempt=$((attempt + 1))
+    if snapshot=$(timeout 5s docker exec --env "HERDR_SOCKET_PATH=$socket" \
+      "$container" herdr api snapshot 2>>"$evidence_file"); then
+      printf 'readiness=ready\nreadiness_attempt=%s\nsnapshot=%s\n' \
+        "$attempt" "$snapshot" >>"$evidence_file"
+      break
+    else
+      rc=$?
+      printf 'readiness_attempt=%s result=not-ready exit=%s\n' "$attempt" "$rc" >>"$evidence_file"
+    fi
+    if (( SECONDS >= deadline )); then
+      break
+    fi
+    sleep 1
+  done
+  if [[ -z "$snapshot" ]]; then
+    printf 'readiness=timeout\n' >>"$evidence_file"
+    {
+      printf '%s\n' '--- container state ---'
+      timeout 5s docker inspect "$container" --format \
+        'state={{.State.Status}} running={{.State.Running}} exit={{.State.ExitCode}}' || true
+      printf '%s\n' '--- container process state ---'
+      timeout 5s docker exec "$container" ps -eo pid,ppid,stat,args || true
+      printf '%s\n' '--- expected socket metadata ---'
+      timeout 5s docker exec "$container" stat -Lc \
+        'dev=%d inode=%i mode=%a uid=%u gid=%g type=%F' "$socket" \
+        || true
+      printf '%s\n' '--- Herdr logs ---'
+      timeout 5s docker exec "$container" sh -c \
+        'for f in /home/issue68-lab/.config/herdr/sessions/*/herdr-server.log /home/issue68-lab/.config/herdr/sessions/*/herdr-client.log; do [ -f "$f" ] && { echo --- "$f"; tail -c 16000 "$f"; }; done' \
+        || true
+    } >>"$evidence_file" 2>&1
+    echo "Herdr server readiness deadline expired; evidence: $evidence_file" >&2
+    return 1
+  fi
   pane_id=$(printf '%s\n' "$snapshot" | python3 -c '
 import json
 import sys
@@ -248,8 +321,43 @@ if (
     raise SystemExit("Root startup requires exactly one focused, unoccupied initial pane.")
 print(panes[0]["pane_id"])
 ')
-  docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
-    herdr pane run "$pane_id" /opt/herdr-issue68-runtime-lab/root-shell.sh
+  printf 'root_pane_id=%s\nroot_helper=starting\n' "$pane_id" >>"$evidence_file"
+  if docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
+    herdr pane run "$pane_id" /opt/herdr-issue68-runtime-lab/root-shell.sh \
+    >>"$evidence_file" 2>&1; then
+    printf 'root_helper_command=completed\n' >>"$evidence_file"
+  else
+    rc=$?
+    printf 'root_helper_command=failed exit=%s\n' "$rc" >>"$evidence_file"
+    return "$rc"
+  fi
+  local root_preflight_status
+  local root_preflight_records
+  if ! root_preflight_records=$(docker exec "$container" cat /evidence/preflight.json); then
+    printf 'root_helper_preflight=missing-or-invalid\n' >>"$evidence_file"
+    echo "Root helper did not record valid preflight evidence: $evidence_file" >&2
+    return 1
+  fi
+  if ! root_preflight_status=$(printf '%s\n' "$root_preflight_records" | python3 -c '
+import json
+
+import sys
+
+records = sys.stdin.read().splitlines()
+record = json.loads(records[-1]) if records else {}
+if record.get("event") != "root-shell-preflight":
+    raise SystemExit("Root preflight record is missing.")
+print(record.get("status", "missing"))
+'); then
+    printf 'root_helper_preflight=missing-or-invalid\n' >>"$evidence_file"
+    echo "Root helper did not record valid preflight evidence: $evidence_file" >&2
+    return 1
+  fi
+  printf 'root_helper_preflight=%s\n' "$root_preflight_status" >>"$evidence_file"
+  if [[ "$root_preflight_status" != ready ]]; then
+    echo "Root helper preflight did not reach ready; evidence: $evidence_file" >&2
+    return 1
+  fi
 }
 
 start_observer() {
@@ -389,6 +497,11 @@ command=${1:-help}
 case "$command" in
   preflight|build|start|attach|root|smoke|evidence|stop|cleanup)
     LAB_ID=$(lab_id) || exit $?
+    ;;
+esac
+case "$command" in
+  preflight|build|start|attach|root|smoke|evidence|stop|cleanup)
+    validate_expected_herdr_version || exit $?
     ;;
 esac
 

@@ -1,4 +1,4 @@
-import { lookupAuthPolicy } from "./auth-catalog.js";
+import { lookupAuthPolicy, matchesAuthPolicyVersions } from "./auth-catalog.js";
 
 export interface AuthServer {
   readonly pid: number;
@@ -77,13 +77,16 @@ function evaluateAuthProfile(
   if (
     server?.pid !== expected.pid ||
     server?.version !== expected.version ||
-    server?.canonicalUrl !== expected.canonicalUrl ||
-    server?.version !== policy.opencodeVersion
+    server?.canonicalUrl !== expected.canonicalUrl
   )
     return { allowed: false, reason: "server-mismatch" };
   if (
-    observation.herdrVersion !== policy.herdrVersion ||
-    observation.protocolVersion !== policy.protocolVersion
+    !matchesAuthPolicyVersions(
+      policy,
+      server.version,
+      observation.herdrVersion,
+      observation.protocolVersion,
+    )
   )
     return { allowed: false, reason: "version-mismatch" };
   if (

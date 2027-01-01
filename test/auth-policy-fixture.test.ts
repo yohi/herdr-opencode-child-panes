@@ -17,11 +17,27 @@ vi.mock("../src/auth-catalog.js", () => ({
       verification: id === "fixture-rejected" ? "REJECTED" : "VERIFIED",
       adoption: id === "fixture-unapproved" ? "NOT_APPROVED" : "APPROVED",
       opencodeVersion: "2.3.2",
-      herdrVersion: "0.9.4",
+      herdrVersions: ["0.9.4"],
       protocolVersion: 22,
       credentialRequired: true,
       evidence: id === "fixture-no-evidence" ? "" : "isolated-test-only",
     };
+  },
+  matchesAuthPolicyVersions(
+    policy: {
+      readonly opencodeVersion: string;
+      readonly herdrVersions: readonly string[];
+      readonly protocolVersion: number;
+    },
+    opencodeVersion: string,
+    herdrVersion: string,
+    protocolVersion: number,
+  ) {
+    return (
+      policy.opencodeVersion === opencodeVersion &&
+      policy.herdrVersions.includes(herdrVersion) &&
+      policy.protocolVersion === protocolVersion
+    );
   },
 }));
 

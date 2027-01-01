@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -14,9 +13,74 @@ afterEach(async () => {
 });
 
 async function temporaryDirectory(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), "herdr-runtime-lab-test-"));
+  const path = await mkdtemp(join(process.cwd(), ".herdr-runtime-lab-test-"));
   directories.push(path);
   return path;
+}
+
+async function runRootShellPreflight(
+  observedVersion: string,
+  observedProtocol: string,
+  expectedVersion?: string,
+) {
+  const temporary = await temporaryDirectory();
+  const bin = join(temporary, "bin");
+  const evidence = join(temporary, "preflight.json");
+  const opencodeCalled = join(temporary, "opencode-called");
+  const script = join(temporary, "root-shell.sh");
+  const herdr = join(bin, "herdr");
+  const opencode = join(bin, "opencode");
+  await import("node:fs/promises").then(({ mkdir }) => mkdir(bin));
+  const rootShell = await import("node:fs/promises").then(({ readFile }) =>
+    readFile("scripts/runtime-lab/root-shell.sh", "utf8"),
+  );
+  await writeFile(
+    script,
+    rootShell
+      .replace("/evidence/preflight.json", evidence)
+      .replaceAll("/usr/local/bin/opencode", opencode),
+  );
+  await writeFile(
+    herdr,
+    `#!/bin/sh
+if [ "$1" = "status" ] && [ "$2" = "server" ]; then
+  printf 'status: running\\nversion: ${observedVersion}\\nprivate_protocol: ${observedProtocol}\\n'
+  exit 0
+fi
+exit 2
+`,
+  );
+  await writeFile(
+    opencode,
+    `#!/bin/sh
+: > "${opencodeCalled}"
+exit 0
+`,
+  );
+  chmodSync(script, 0o700);
+  chmodSync(herdr, 0o700);
+  chmodSync(opencode, 0o700);
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HERDR_ENV: "1",
+    HERDR_PANE_ID: "w1:p1",
+    HERDR_SOCKET_PATH: join(temporary, "herdr.sock"),
+    ISSUE68_RUN_ID: "root-shell-test",
+  };
+  if (expectedVersion === undefined) env.HERDR_RUNTIME_EXPECTED_HERDR_VERSION = undefined;
+  else env.HERDR_RUNTIME_EXPECTED_HERDR_VERSION = expectedVersion;
+  const result = spawnSync("sh", [script], { cwd: process.cwd(), encoding: "utf8", env });
+  const preflight = await import("node:fs/promises").then(({ readFile }) =>
+    readFile(evidence, "utf8"),
+  );
+  const opencodeWasCalled = await import("node:fs/promises").then(({ access }) =>
+    access(opencodeCalled).then(
+      () => true,
+      () => false,
+    ),
+  );
+  return { result, preflight, opencodeWasCalled };
 }
 
 async function runEntryIdentity(buildMode: string, startMode: string) {
@@ -81,6 +145,200 @@ exit 2
 }
 
 describe("runtime lab operations", () => {
+  it.each([
+    ["default", undefined, "0.9.4", 0],
+    ["explicit 0.9.5", "0.9.5", "0.9.5", 0],
+    ["empty", "", "", 1],
+    ["unsupported", "0.9.6", "0.9.6", 1],
+  ])(
+    "validates the %s expected Herdr version before Docker access",
+    async (_label, expected, output, code) => {
+      const temporary = await temporaryDirectory();
+      const bin = join(temporary, "bin");
+      const marker = join(temporary, "docker-called");
+      const fakeDocker = join(bin, "docker");
+      await import("node:fs/promises").then(({ mkdir }) => mkdir(bin));
+      await writeFile(
+        fakeDocker,
+        `#!/bin/sh
+: > "${marker}"
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then exit 0; fi
+if [ "$1" = "container" ] && [ "$2" = "inspect" ]; then exit 1; fi
+exit 2
+`,
+      );
+      chmodSync(fakeDocker, 0o700);
+      const env = {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HERDR_RUNTIME_ENTRY: "product",
+        HERDR_RUNTIME_BUILD_DIR: join(process.cwd(), "dist"),
+        HERDR_RUNTIME_LAB_ID: "expected-version-test",
+      };
+      if (expected === undefined) env.HERDR_RUNTIME_EXPECTED_HERDR_VERSION = undefined;
+      else env.HERDR_RUNTIME_EXPECTED_HERDR_VERSION = expected;
+
+      const result = spawnSync("bash", ["scripts/runtime-lab.sh", "preflight"], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env,
+      });
+      const dockerWasCalled = await import("node:fs/promises").then(({ access }) =>
+        access(marker).then(
+          () => true,
+          () => false,
+        ),
+      );
+
+      if (code === 0) {
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+        expect(result.stdout).toContain(`expected_herdr_version=${output}`);
+        expect(dockerWasCalled).toBe(true);
+      } else {
+        expect(result.status).not.toBe(0);
+        expect(`${result.stdout}\n${result.stderr}`).toContain(
+          "HERDR_RUNTIME_EXPECTED_HERDR_VERSION",
+        );
+        expect(dockerWasCalled).toBe(false);
+      }
+    },
+  );
+
+  it("uses exact expected-version and Protocol 22 checks in the Root helper", async () => {
+    const rootShell = await import("node:fs/promises").then(({ readFile }) =>
+      readFile("scripts/runtime-lab/root-shell.sh", "utf8"),
+    );
+
+    expect(rootShell).toContain("HERDR_RUNTIME_EXPECTED_HERDR_VERSION");
+    expect(rootShell).toMatch(/version"\s*!=\s*"\$expected_version"/);
+    expect(rootShell).toMatch(/protocol"\s*!=\s*"22"/);
+  });
+
+  it.each([
+    ["default 0.9.4", "0.9.4", "22", undefined, true],
+    ["explicit 0.9.5", "0.9.5", "22", "0.9.5", true],
+    ["version mismatch", "0.9.4", "22", "0.9.5", false],
+    ["Protocol mismatch", "0.9.5", "21", "0.9.5", false],
+    ["unsupported expectation", "0.9.5", "22", "0.9.6", false],
+    ["empty expectation", "0.9.5", "22", "", false],
+  ])("records Root helper evidence for %s", async (_label, version, protocol, expected, passes) => {
+    const { result, preflight, opencodeWasCalled } = await runRootShellPreflight(
+      version,
+      protocol,
+      expected,
+    );
+
+    if (passes) {
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(preflight).toContain('"status":"ready"');
+      expect(opencodeWasCalled).toBe(true);
+    } else {
+      expect(result.status).not.toBe(0);
+      expect(preflight).toContain('"status":"blocked"');
+      expect(opencodeWasCalled).toBe(false);
+    }
+  });
+
+  it("bounds Root startup readiness and preserves server-not-ready evidence", async () => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const evidence = join(temporary, "evidence");
+    const fakeDocker = join(bin, "docker");
+    await import("node:fs/promises").then(({ mkdir }) =>
+      Promise.all([mkdir(bin), mkdir(evidence)]),
+    );
+    await writeFile(
+      fakeDocker,
+      `#!/bin/sh
+if [ "$1" = "exec" ]; then
+  echo '{"id":"cli:api:snapshot","error":{"code":"server_not_running","message":"no herdr server is running"}}' >&2
+  exit 1
+fi
+exit 2
+`,
+    );
+    chmodSync(fakeDocker, 0o700);
+
+    const result = spawnSync("bash", ["scripts/runtime-lab.sh", "root"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HERDR_RUNTIME_LAB_ID: "not-ready-test",
+        HERDR_RUNTIME_EVIDENCE_ROOT: evidence,
+        HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC: "1",
+      },
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toContain("server readiness");
+    const startupEvidence = await import("node:fs/promises").then(({ readFile }) =>
+      readFile(join(evidence, "root-startup-not-ready-test.log"), "utf8"),
+    );
+    expect(startupEvidence).toContain("server_not_running");
+    expect(startupEvidence).toContain("readiness=timeout");
+  });
+
+  it("rejects a Root helper that records blocked even when herdr pane run exits successfully", async () => {
+    const temporary = await temporaryDirectory();
+    const bin = join(temporary, "bin");
+    const evidence = join(temporary, "evidence");
+    const rootStarted = join(temporary, "root-helper-started");
+    const fakeDocker = join(bin, "docker");
+    await import("node:fs/promises").then(({ mkdir }) =>
+      Promise.all([mkdir(bin), mkdir(evidence)]),
+    );
+    await writeFile(
+      fakeDocker,
+      `#!/bin/sh
+case " $* " in
+  *" herdr api snapshot "*)
+    printf '%s' '{"id":"cli:api:snapshot","result":{"snapshot":{"panes":[{"pane_id":"w1:p1","agent":null}],"focused_pane_id":"w1:p1"}}}'
+    exit 0
+    ;;
+  *" herdr pane run "*)
+    : > "${rootStarted}"
+    exit 0
+    ;;
+  *" cat /evidence/preflight.json "*)
+    printf '%s\\n' '{"event":"root-shell-preflight","status":"blocked","herdrVersion":"0.9.5","protocol":22}'
+    exit 0
+    ;;
+esac
+exit 2
+`,
+    );
+    chmodSync(fakeDocker, 0o700);
+
+    const result = spawnSync("bash", ["scripts/runtime-lab.sh", "root"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        HERDR_RUNTIME_LAB_ID: "blocked-root-test",
+        HERDR_RUNTIME_EVIDENCE_ROOT: evidence,
+        HERDR_RUNTIME_EXPECTED_HERDR_VERSION: "0.9.5",
+      },
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toContain("did not reach ready");
+    expect(
+      await import("node:fs/promises").then(({ access }) =>
+        access(rootStarted).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    ).toBe(true);
+    const startupEvidence = await import("node:fs/promises").then(({ readFile }) =>
+      readFile(join(evidence, "root-startup-blocked-root-test.log"), "utf8"),
+    );
+    expect(startupEvidence).toContain("root_helper_preflight=blocked");
+  });
+
   it("lists only the supported, scoped lab operations", () => {
     const result = spawnSync("bash", ["scripts/runtime-lab.sh", "help"], {
       cwd: process.cwd(),
@@ -125,6 +383,11 @@ describe("runtime lab operations", () => {
     expect(labScript).toContain(
       'herdr pane run "$pane_id" /opt/herdr-issue68-runtime-lab/root-shell.sh',
     );
+    expect(labScript).toContain(
+      '--env "HERDR_RUNTIME_EXPECTED_HERDR_VERSION=$EXPECTED_HERDR_VERSION"',
+    );
+    expect(labScript).toContain('--env "HERDR_SOCKET_PATH=$socket" "$container" herdr --session');
+    expect(labScript).toContain("root_helper_preflight=%s");
   });
 
   it("collects per-instance diagnostics without overwriting a prior evidence bundle", async () => {

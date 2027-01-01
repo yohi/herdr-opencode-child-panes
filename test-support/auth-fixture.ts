@@ -25,7 +25,7 @@ export function fixturePolicy(id: unknown) {
     verification: "VERIFIED" as const,
     adoption: "APPROVED" as const,
     opencodeVersion: "2.3.2",
-    herdrVersion: "0.9.4",
+    herdrVersions: ["0.9.4"],
     protocolVersion: 22,
     credentialRequired: true,
     evidence: "isolated-test-only",
