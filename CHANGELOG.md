@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.5.0](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.4.1...v2.5.0) (2027-01-01)
+
+
+### Features
+
+* Herdr 0.9.5への正式対応と互換性管理を改善 ([6dfb36e](https://github.com/yohi/herdr-opencode-child-panes/commit/6dfb36e0faf4bd5b4a130e48edf27ce9e3928026))
+* Herdr 0.9.5正式対応と限定評価を記録 ([3f57cc3](https://github.com/yohi/herdr-opencode-child-panes/commit/3f57cc3870fb7a222978c1d06793cbfaaf2e899a))
+
+
+### Bug Fixes
+
+* Root preflightの遅延記録を待機 ([91c6259](https://github.com/yohi/herdr-opencode-child-panes/commit/91c62590bf42f07f59d3b2d109a050c0401b67ae))
+* Root試行IDをpane起動コマンドで渡す ([ba00243](https://github.com/yohi/herdr-opencode-child-panes/commit/ba00243959170884d47b0554ac7bce43e870b3a1))
+* Runtime Labテストのbuild依存を分離 ([9db9649](https://github.com/yohi/herdr-opencode-child-panes/commit/9db9649106f98c4b5760e4ba63b5c27ccae853d1))
+* Runtime Lab評価と再試行条件を明確化 ([9f6cc51](https://github.com/yohi/herdr-opencode-child-panes/commit/9f6cc51f70052b13031f3323e6f9f3b1b417006f))
+
 ## [2.4.1](https://github.com/yohi/herdr-opencode-child-panes/compare/v2.4.0...v2.4.1) (2026-12-24)
 
 
