@@ -155,9 +155,14 @@ describe("runtime lab operations", () => {
     async (_label, expected, output, code) => {
       const temporary = await temporaryDirectory();
       const bin = join(temporary, "bin");
+      const build = join(temporary, "build");
       const marker = join(temporary, "docker-called");
       const fakeDocker = join(bin, "docker");
-      await import("node:fs/promises").then(({ mkdir }) => mkdir(bin));
+      await import("node:fs/promises").then(({ mkdir }) => Promise.all([mkdir(bin), mkdir(build)]));
+      await Promise.all([
+        writeFile(join(build, "tui.js"), "export {};\n"),
+        writeFile(join(build, "passive-launcher.js"), "export {};\n"),
+      ]);
       await writeFile(
         fakeDocker,
         `#!/bin/sh
@@ -172,7 +177,7 @@ exit 2
         ...process.env,
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         HERDR_RUNTIME_ENTRY: "product",
-        HERDR_RUNTIME_BUILD_DIR: join(process.cwd(), "dist"),
+        HERDR_RUNTIME_BUILD_DIR: build,
         HERDR_RUNTIME_LAB_ID: "expected-version-test",
       };
       if (expected === undefined) env.HERDR_RUNTIME_EXPECTED_HERDR_VERSION = undefined;
