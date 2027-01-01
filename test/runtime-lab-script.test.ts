@@ -191,19 +191,29 @@ if [ "$1" = "exec" ]; then
     *" herdr pane run "*)
       printf 'run\\n' >> "${rootRuns}"
       request_id=
+      in_pane_command=false
       for arg in "$@"; do
-        case "$arg" in HERDR_RUNTIME_PREFLIGHT_ID=*) request_id=\${arg#*=} ;; esac
+        if [ "$arg" = "run" ]; then
+          in_pane_command=true
+        elif [ "$in_pane_command" = true ]; then
+          case "$arg" in
+            HERDR_RUNTIME_PREFLIGHT_ID=*)
+              request_id=\${arg#HERDR_RUNTIME_PREFLIGHT_ID=}
+              request_id=\${request_id%% *}
+              ;;
+          esac
+        fi
       done
       if [ "${scenario}" = delayed-ready ]; then
         (
           sleep 0.25
-          env PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
+          env -i PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
             HERDR_SOCKET_PATH=/tmp/herdr.sock ISSUE68_RUN_ID=delayed-ready \\
             HERDR_RUNTIME_EXPECTED_HERDR_VERSION=0.9.5 \\
             HERDR_RUNTIME_PREFLIGHT_ID="$request_id" sh "${rootShell}"
         ) >/dev/null 2>&1 &
       elif [ "${scenario}" = blocked ]; then
-        env PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
+        env -i PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
           HERDR_SOCKET_PATH=/tmp/herdr.sock ISSUE68_RUN_ID=blocked \\
           HERDR_RUNTIME_EXPECTED_HERDR_VERSION=0.9.5 \\
           HERDR_RUNTIME_PREFLIGHT_ID="$request_id" sh "${rootShell}" >/dev/null 2>&1 || true
@@ -423,8 +433,18 @@ case " $* " in
     *" herdr pane run "*)
       : > "${rootStarted}"
       request_id=
+      in_pane_command=false
       for arg in "$@"; do
-        case "$arg" in HERDR_RUNTIME_PREFLIGHT_ID=*) request_id=\${arg#*=} ;; esac
+        if [ "$arg" = "run" ]; then
+          in_pane_command=true
+        elif [ "$in_pane_command" = true ]; then
+          case "$arg" in
+            HERDR_RUNTIME_PREFLIGHT_ID=*)
+              request_id=\${arg#HERDR_RUNTIME_PREFLIGHT_ID=}
+              request_id=\${request_id%% *}
+              ;;
+          esac
+        fi
       done
       printf '%s' "$request_id" > "${rootRequestId}"
       exit 0
@@ -537,7 +557,7 @@ exit 2
     );
     expect(labScript).toContain("root) start_root ;;");
     expect(labScript).toContain(
-      'herdr pane run "$pane_id" /opt/herdr-issue68-runtime-lab/root-shell.sh',
+      '"HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id /opt/herdr-issue68-runtime-lab/root-shell.sh"',
     );
     expect(labScript).toContain(
       '--env "HERDR_RUNTIME_EXPECTED_HERDR_VERSION=$EXPECTED_HERDR_VERSION"',

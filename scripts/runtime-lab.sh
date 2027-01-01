@@ -330,9 +330,9 @@ print(panes[0]["pane_id"])
   printf 'root_pane_id=%s\nroot_helper=starting\n' "$pane_id" >>"$evidence_file"
   preflight_id="${id}-$$-${RANDOM}-${RANDOM}"
   deadline=$(($(microseconds_now) + SERVER_READY_TIMEOUT_SEC * 1000000))
-  if docker exec --env "HERDR_SOCKET_PATH=$socket" \
-    --env "HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id" "$container" \
-    herdr pane run "$pane_id" /opt/herdr-issue68-runtime-lab/root-shell.sh \
+  if docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
+    herdr pane run "$pane_id" \
+    "HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id /opt/herdr-issue68-runtime-lab/root-shell.sh" \
     >>"$evidence_file" 2>&1; then
     printf 'root_helper_input=accepted\n' >>"$evidence_file"
   else
