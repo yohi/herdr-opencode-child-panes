@@ -13,7 +13,7 @@ describe("Candidate A authentication policy", () => {
       verification: "VERIFIED",
       adoption: "APPROVED",
       opencodeVersion: "2.3.2",
-      herdrVersion: "0.9.4",
+      herdrVersions: ["0.9.4"],
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
@@ -30,7 +30,7 @@ describe("Candidate A authentication policy", () => {
       verification: "UNVERIFIED",
       adoption: "NOT_APPROVED",
       opencodeVersion: version,
-      herdrVersion: "0.9.4",
+      herdrVersions: ["0.9.4"],
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
@@ -48,28 +48,48 @@ describe("Candidate A authentication policy", () => {
     expect(checkAuthProfile(profileId, server, observation).allowed).toBe(false);
   });
 
-  it("records the 2.5.1 formal-adoption candidate without enabling it by default", () => {
+  it("admits the adopted 2.5.1 policy for Herdr 0.9.4 and 0.9.5 without enabling it by default", () => {
     const server = { pid: 42, version: "2.5.1", canonicalUrl: "http://127.0.0.1:3000/" };
-    const observation = {
-      server,
-      herdrVersion: "0.9.4",
-      protocolVersion: 22,
-      credential: "present" as const,
-      authentication: "authenticated" as const,
-    };
     expect(lookupAuthPolicy("candidate-a-local-service-2.5.1")).toEqual({
       verification: "VERIFIED",
       adoption: "APPROVED",
       opencodeVersion: "2.5.1",
-      herdrVersion: "0.9.4",
+      herdrVersions: ["0.9.4", "0.9.5"],
       protocolVersion: 22,
       credentialRequired: true,
       defaultEnabled: false,
       evidence: "issue-68-formal-adoption-candidate",
     });
-    expect(checkAuthProfile("candidate-a-local-service-2.5.1", server, observation).allowed).toBe(
-      true,
-    );
+    for (const herdrVersion of ["0.9.4", "0.9.5"]) {
+      const observation = {
+        server,
+        herdrVersion,
+        protocolVersion: 22,
+        credential: "present" as const,
+        authentication: "authenticated" as const,
+      };
+      expect(checkAuthProfile("candidate-a-local-service-2.5.1", server, observation).allowed).toBe(
+        true,
+      );
+    }
+    expect(
+      checkAuthProfile("candidate-a-local-service-2.5.1", server, {
+        server,
+        herdrVersion: "0.9.6",
+        protocolVersion: 22,
+        credential: "present",
+        authentication: "authenticated",
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkAuthProfile("candidate-a-local-service-2.5.1", server, {
+        server,
+        herdrVersion: "0.9.5",
+        protocolVersion: 22,
+        credential: "missing",
+        authentication: "unauthenticated",
+      }).allowed,
+    ).toBe(false);
   });
 
   it("does not allow caller-provided activation or a disabled feature switch", () => {
@@ -130,21 +150,46 @@ describe("Candidate A authentication policy", () => {
     });
   });
 
+  it("freezes herdrVersions on every catalog policy so lookup cannot mutate allowed versions", () => {
+    for (const id of [
+      "candidate-a-local-service",
+      "candidate-a-local-service-2.4.2",
+      "candidate-a-local-service-2.5.1",
+      "socket-password",
+      "cli-env-password",
+      "unauthenticated",
+    ] as const) {
+      const policy = lookupAuthPolicy(id);
+      expect(policy, `policy ${id} should exist`).toBeDefined();
+      if (policy) {
+        expect(Object.isFrozen(policy), `policy ${id} should be frozen`).toBe(true);
+        expect(
+          Object.isFrozen(policy.herdrVersions),
+          `herdrVersions of ${id} should be frozen`,
+        ).toBe(true);
+      }
+    }
+  });
+
   describe("automatic profile selection", () => {
-    const observation = (version: string): AuthObservation => ({
+    const observation = (version: string, herdrVersion = "0.9.4"): AuthObservation => ({
       server: { pid: 42, version, canonicalUrl: "http://127.0.0.1:3000/" },
-      herdrVersion: "0.9.4",
+      herdrVersion,
       protocolVersion: 22,
       credential: "present",
       authentication: "authenticated",
     });
 
     it.each([
-      ["2.3.2", "candidate-a-local-service"],
-      ["2.5.1", "candidate-a-local-service-2.5.1"],
-    ])("selects the uniquely approved profile for OpenCode %s", (version, profile) => {
-      expect(resolveAuthProfile(observation(version))).toBe(profile);
-    });
+      ["2.3.2", "0.9.4", "candidate-a-local-service"],
+      ["2.5.1", "0.9.4", "candidate-a-local-service-2.5.1"],
+      ["2.5.1", "0.9.5", "candidate-a-local-service-2.5.1"],
+    ])(
+      "selects the uniquely approved profile for OpenCode %s / Herdr %s",
+      (version, herdr, profile) => {
+        expect(resolveAuthProfile(observation(version, herdr))).toBe(profile);
+      },
+    );
 
     it.each([
       [
@@ -152,9 +197,10 @@ describe("Candidate A authentication policy", () => {
         { server: { pid: 42, version: "9.9.9", canonicalUrl: "http://127.0.0.1:3000/" } },
       ],
       ["wrong Herdr version", { ...observation("2.5.1"), herdrVersion: "9.9.9" }],
-      ["wrong protocol version", { ...observation("2.5.1"), protocolVersion: 99 }],
+      ["unknown Protocol version", { ...observation("2.5.1"), protocolVersion: 99 }],
       ["missing credential", { ...observation("2.5.1"), credential: "missing" }],
       ["unauthenticated service", { ...observation("2.5.1"), authentication: "unauthenticated" }],
+      ["unknown Herdr version", { ...observation("2.5.1", "0.9.6") }],
     ])("does not select a profile for %s", (_reason, partial) => {
       const invalid = {
         ...observation("2.5.1"),
