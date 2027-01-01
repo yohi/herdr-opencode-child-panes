@@ -67,6 +67,7 @@ exit 0
     HERDR_PANE_ID: "w1:p1",
     HERDR_SOCKET_PATH: join(temporary, "herdr.sock"),
     ISSUE68_RUN_ID: "root-shell-test",
+    HERDR_RUNTIME_PREFLIGHT_ID: "root-shell-test-request",
   };
   if (expectedVersion === undefined) env.HERDR_RUNTIME_EXPECTED_HERDR_VERSION = undefined;
   else env.HERDR_RUNTIME_EXPECTED_HERDR_VERSION = expectedVersion;
@@ -142,6 +143,121 @@ exit 2
     ),
   );
   return { built, started, ran };
+}
+
+async function runRootStartupPreflight(
+  scenario: "delayed-ready" | "timeout" | "blocked",
+  seedStaleReady = false,
+) {
+  const temporary = await temporaryDirectory();
+  const bin = join(temporary, "bin");
+  const evidence = join(temporary, "evidence");
+  const preflight = join(temporary, "preflight.json");
+  const rootShell = join(temporary, "root-shell.sh");
+  const rootRuns = join(temporary, "root-runs");
+  const polls = join(temporary, "preflight-polls");
+  await import("node:fs/promises").then(({ mkdir }) => Promise.all([mkdir(bin), mkdir(evidence)]));
+
+  const source = await import("node:fs/promises").then(({ readFile }) =>
+    readFile("scripts/runtime-lab/root-shell.sh", "utf8"),
+  );
+  await writeFile(
+    rootShell,
+    source
+      .replace("/evidence/preflight.json", preflight)
+      .replaceAll("/usr/local/bin/opencode", join(bin, "opencode")),
+  );
+  await writeFile(
+    join(bin, "herdr"),
+    `#!/bin/sh
+if [ "$1" = "status" ] && [ "$2" = "server" ]; then
+  printf 'status: running\\nversion: %s\\nprivate_protocol: 22\\n' \
+    "${scenario === "blocked" ? "0.9.4" : "0.9.5"}"
+  exit 0
+fi
+exit 2
+`,
+  );
+  await writeFile(join(bin, "opencode"), "#!/bin/sh\nexit 0\n");
+  await writeFile(
+    join(bin, "docker"),
+    `#!/bin/sh
+if [ "$1" = "exec" ]; then
+  case " $* " in
+    *" herdr api snapshot "*)
+      printf '%s' '{"id":"cli:api:snapshot","result":{"snapshot":{"panes":[{"pane_id":"w1:p1","agent":null}],"focused_pane_id":"w1:p1"}}}'
+      exit 0
+      ;;
+    *" herdr pane run "*)
+      printf 'run\\n' >> "${rootRuns}"
+      request_id=
+      for arg in "$@"; do
+        case "$arg" in HERDR_RUNTIME_PREFLIGHT_ID=*) request_id=\${arg#*=} ;; esac
+      done
+      if [ "${scenario}" = delayed-ready ]; then
+        (
+          sleep 0.25
+          env PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
+            HERDR_SOCKET_PATH=/tmp/herdr.sock ISSUE68_RUN_ID=delayed-ready \\
+            HERDR_RUNTIME_EXPECTED_HERDR_VERSION=0.9.5 \\
+            HERDR_RUNTIME_PREFLIGHT_ID="$request_id" sh "${rootShell}"
+        ) >/dev/null 2>&1 &
+      elif [ "${scenario}" = blocked ]; then
+        env PATH="${bin}:$PATH" HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \\
+          HERDR_SOCKET_PATH=/tmp/herdr.sock ISSUE68_RUN_ID=blocked \\
+          HERDR_RUNTIME_EXPECTED_HERDR_VERSION=0.9.5 \\
+          HERDR_RUNTIME_PREFLIGHT_ID="$request_id" sh "${rootShell}" >/dev/null 2>&1 || true
+      fi
+      exit 0
+      ;;
+    *" cat /evidence/preflight.json "*)
+      printf 'poll\\n' >> "${polls}"
+      cat "${preflight}"
+      exit $?
+      ;;
+  esac
+fi
+exit 2
+`,
+  );
+  chmodSync(join(bin, "herdr"), 0o700);
+  chmodSync(join(bin, "opencode"), 0o700);
+  chmodSync(join(bin, "docker"), 0o700);
+  if (seedStaleReady) {
+    await writeFile(
+      preflight,
+      '{"event":"root-shell-preflight","status":"ready","requestId":"stale-request"}\n',
+    );
+  }
+
+  const result = spawnSync("bash", ["scripts/runtime-lab.sh", "root"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HERDR_RUNTIME_LAB_ID: `root-preflight-${scenario}`,
+      HERDR_RUNTIME_EVIDENCE_ROOT: evidence,
+      HERDR_RUNTIME_EXPECTED_HERDR_VERSION: "0.9.5",
+      HERDR_RUNTIME_SERVER_READY_TIMEOUT_SEC: "1",
+    },
+  });
+  const startupEvidence = await import("node:fs/promises").then(({ readFile }) =>
+    readFile(join(evidence, `root-startup-root-preflight-${scenario}.log`), "utf8"),
+  );
+  const countLines = async (path: string) =>
+    import("node:fs/promises").then(({ readFile }) =>
+      readFile(path, "utf8").then(
+        (value) => value.trim().split("\n").filter(Boolean).length,
+        () => 0,
+      ),
+    );
+  return {
+    result,
+    startupEvidence,
+    rootRunCount: await countLines(rootRuns),
+    pollCount: await countLines(polls),
+  };
 }
 
 describe("runtime lab operations", () => {
@@ -236,6 +352,7 @@ exit 2
     if (passes) {
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
       expect(preflight).toContain('"status":"ready"');
+      expect(preflight).toContain('"requestId":"root-shell-test-request"');
       expect(opencodeWasCalled).toBe(true);
     } else {
       expect(result.status).not.toBe(0);
@@ -290,6 +407,7 @@ exit 2
     const bin = join(temporary, "bin");
     const evidence = join(temporary, "evidence");
     const rootStarted = join(temporary, "root-helper-started");
+    const rootRequestId = join(temporary, "root-request-id");
     const fakeDocker = join(bin, "docker");
     await import("node:fs/promises").then(({ mkdir }) =>
       Promise.all([mkdir(bin), mkdir(evidence)]),
@@ -302,14 +420,20 @@ case " $* " in
     printf '%s' '{"id":"cli:api:snapshot","result":{"snapshot":{"panes":[{"pane_id":"w1:p1","agent":null}],"focused_pane_id":"w1:p1"}}}'
     exit 0
     ;;
-  *" herdr pane run "*)
-    : > "${rootStarted}"
-    exit 0
-    ;;
-  *" cat /evidence/preflight.json "*)
-    printf '%s\\n' '{"event":"root-shell-preflight","status":"blocked","herdrVersion":"0.9.5","protocol":22}'
-    exit 0
-    ;;
+    *" herdr pane run "*)
+      : > "${rootStarted}"
+      request_id=
+      for arg in "$@"; do
+        case "$arg" in HERDR_RUNTIME_PREFLIGHT_ID=*) request_id=\${arg#*=} ;; esac
+      done
+      printf '%s' "$request_id" > "${rootRequestId}"
+      exit 0
+      ;;
+    *" cat /evidence/preflight.json "*)
+      request_id=$(cat "${rootRequestId}")
+      printf '{"event":"root-shell-preflight","status":"blocked","herdrVersion":"0.9.5","protocol":22,"requestId":"%s"}\\n' "$request_id"
+      exit 0
+      ;;
 esac
 exit 2
 `,
@@ -329,7 +453,7 @@ exit 2
     });
 
     expect(result.status).not.toBe(0);
-    expect(`${result.stdout}\n${result.stderr}`).toContain("did not reach ready");
+    expect(`${result.stdout}\n${result.stderr}`).toContain("explicitly blocked");
     expect(
       await import("node:fs/promises").then(({ access }) =>
         access(rootStarted).then(
@@ -342,6 +466,33 @@ exit 2
       readFile(join(evidence, "root-startup-blocked-root-test.log"), "utf8"),
     );
     expect(startupEvidence).toContain("root_helper_preflight=blocked");
+  });
+
+  it("waits for this Root attempt's delayed ready record and ignores stale ready evidence", async () => {
+    const { result, startupEvidence, rootRunCount, pollCount } = await runRootStartupPreflight(
+      "delayed-ready",
+      true,
+    );
+
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(startupEvidence).toContain("root_helper_preflight=ready");
+    expect(startupEvidence).not.toContain("stale-request");
+    expect(startupEvidence).toContain("root_helper_input=accepted");
+    expect(rootRunCount).toBe(1);
+    expect(pollCount).toBeGreaterThan(1);
+  });
+
+  it("distinguishes an explicit blocked record from an unrecorded timeout", async () => {
+    const blocked = await runRootStartupPreflight("blocked");
+    expect(blocked.result.status).not.toBe(0);
+    expect(blocked.startupEvidence).toContain("root_helper_preflight=blocked");
+    expect(blocked.rootRunCount).toBe(1);
+
+    const timeout = await runRootStartupPreflight("timeout");
+    expect(timeout.result.status).not.toBe(0);
+    expect(timeout.startupEvidence).toContain("root_helper_preflight=timeout");
+    expect(timeout.startupEvidence).not.toContain("root_helper_preflight=blocked");
+    expect(timeout.rootRunCount).toBe(1);
   });
 
   it("lists only the supported, scoped lab operations", () => {

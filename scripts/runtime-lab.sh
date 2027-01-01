@@ -78,6 +78,11 @@ lab_container() {
   printf 'herdr-opencode251-runtime-lab-%s' "$LAB_ID"
 }
 
+microseconds_now() {
+  local value=${EPOCHREALTIME/./}
+  printf '%s' "$((10#$value))"
+}
+
 context_dir() {
   printf '%s/build-context-%s' "$LAB_ROOT" "$LAB_ID"
 }
@@ -246,6 +251,7 @@ attach_lab() {
 
 start_root() {
   local container id socket snapshot pane_id evidence_file attempt deadline rc
+  local preflight_id preflight_status preflight_records
   container=$(lab_container)
   id=$LAB_ID
   socket="/home/issue68-lab/.config/herdr/sessions/issue68-$id/herdr.sock"
@@ -322,40 +328,68 @@ if (
 print(panes[0]["pane_id"])
 ')
   printf 'root_pane_id=%s\nroot_helper=starting\n' "$pane_id" >>"$evidence_file"
-  if docker exec --env "HERDR_SOCKET_PATH=$socket" "$container" \
+  preflight_id="${id}-$$-${RANDOM}-${RANDOM}"
+  deadline=$(($(microseconds_now) + SERVER_READY_TIMEOUT_SEC * 1000000))
+  if docker exec --env "HERDR_SOCKET_PATH=$socket" \
+    --env "HERDR_RUNTIME_PREFLIGHT_ID=$preflight_id" "$container" \
     herdr pane run "$pane_id" /opt/herdr-issue68-runtime-lab/root-shell.sh \
     >>"$evidence_file" 2>&1; then
-    printf 'root_helper_command=completed\n' >>"$evidence_file"
+    printf 'root_helper_input=accepted\n' >>"$evidence_file"
   else
     rc=$?
-    printf 'root_helper_command=failed exit=%s\n' "$rc" >>"$evidence_file"
+    printf 'root_helper_input=not-confirmed exit=%s\n' "$rc" >>"$evidence_file"
     return "$rc"
   fi
-  local root_preflight_status
-  local root_preflight_records
-  if ! root_preflight_records=$(docker exec "$container" cat /evidence/preflight.json); then
-    printf 'root_helper_preflight=missing-or-invalid\n' >>"$evidence_file"
-    echo "Root helper did not record valid preflight evidence: $evidence_file" >&2
-    return 1
-  fi
-  if ! root_preflight_status=$(printf '%s\n' "$root_preflight_records" | python3 -c '
+  attempt=0
+  preflight_status=pending
+  while (( attempt == 0 || $(microseconds_now) < deadline )); do
+    attempt=$((attempt + 1))
+    if preflight_records=$(timeout 1s docker exec "$container" cat /evidence/preflight.json \
+      2>>"$evidence_file"); then
+      preflight_status=$(printf '%s\n' "$preflight_records" | python3 -c '
 import json
 
 import sys
 
+request_id = sys.argv[1]
 records = sys.stdin.read().splitlines()
-record = json.loads(records[-1]) if records else {}
-if record.get("event") != "root-shell-preflight":
-    raise SystemExit("Root preflight record is missing.")
-print(record.get("status", "missing"))
-'); then
-    printf 'root_helper_preflight=missing-or-invalid\n' >>"$evidence_file"
-    echo "Root helper did not record valid preflight evidence: $evidence_file" >&2
+for line in reversed(records):
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if (
+        record.get("event") == "root-shell-preflight"
+        and record.get("requestId") == request_id
+    ):
+        status = record.get("status")
+        if status in ("ready", "blocked"):
+            print(status)
+            break
+else:
+    print("pending")
+' "$preflight_id")
+    fi
+    case "$preflight_status" in
+      ready|blocked) break ;;
+      *) preflight_status=pending ;;
+    esac
+    if (( $(microseconds_now) >= deadline )); then
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ "$preflight_status" == pending ]]; then
+    preflight_status='timeout'
+  fi
+  printf 'root_helper_preflight=%s\nroot_helper_preflight_id=%s\n' \
+    "$preflight_status" "$preflight_id" >>"$evidence_file"
+  if [[ "$preflight_status" == blocked ]]; then
+    echo "Root helper explicitly blocked preflight; evidence: $evidence_file" >&2
     return 1
   fi
-  printf 'root_helper_preflight=%s\n' "$root_preflight_status" >>"$evidence_file"
-  if [[ "$root_preflight_status" != ready ]]; then
-    echo "Root helper preflight did not reach ready; evidence: $evidence_file" >&2
+  if [[ "$preflight_status" != ready ]]; then
+    echo "Root helper preflight evidence deadline expired; evidence: $evidence_file" >&2
     return 1
   fi
 }
